@@ -34,7 +34,7 @@ export function normalizeFieldBehavior(
   };
 }
 
-export function editorValue(value: unknown, field: ProjectFieldDefinition): unknown {
+export function editorValue(value: unknown, _field: ProjectFieldDefinition): unknown {
   if (value == null) return "";
   return value;
 }
@@ -55,9 +55,16 @@ export function parseEditorValue(value: unknown, field: ProjectFieldDefinition):
   return String(value);
 }
 
+export function numericDisplayPrecision(
+  field: Pick<ProjectFieldDefinition, "displayMode" | "displayPrecision">,
+): number {
+  const fallback = field.displayMode === "progress" ? 2 : 4;
+  return Math.max(0, Math.min(10, field.displayPrecision ?? fallback));
+}
+
 export function progressPercent(
   value: unknown,
-  field: Pick<ProjectFieldDefinition, "semanticType">,
+  _field: Pick<ProjectFieldDefinition, "semanticType">,
 ): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(100, value));

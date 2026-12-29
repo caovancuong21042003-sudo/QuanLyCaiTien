@@ -6,6 +6,7 @@ import type {
   SemanticType,
 } from "./types";
 import type { FormulaErrorCode } from "./calculation-result";
+import { translateUi } from "../i18n/ui-translate";
 
 const scopeLabels: Record<FieldScope, string> = {
   project: "Thông tin dự án",
@@ -35,12 +36,12 @@ const inputModeLabels: Record<InputMode, string> = {
   formula: "Tự tính bằng công thức",
 };
 
-export const fieldScopeLabel = (scope: FieldScope) => scopeLabels[scope];
-export const semanticTypeLabel = (type: SemanticType) => semanticTypeLabels[type];
-export const displayModeLabel = (mode: DisplayMode) => displayModeLabels[mode];
-export const inputModeLabel = (mode: InputMode) => inputModeLabels[mode];
+export const fieldScopeLabel = (scope: FieldScope) => translateUi(scopeLabels[scope]);
+export const semanticTypeLabel = (type: SemanticType) => translateUi(semanticTypeLabels[type]);
+export const displayModeLabel = (mode: DisplayMode) => translateUi(displayModeLabels[mode]);
+export const inputModeLabel = (mode: InputMode) => translateUi(inputModeLabels[mode]);
 export const columnTypeLabel = (type: ProjectFieldDefinition["columnType"]) =>
-  type === "child" ? "Thuộc nhóm" : "Độc lập";
+  translateUi(type === "child" ? "Thuộc nhóm" : "Độc lập");
 
 const formulaErrorLabels: Record<FormulaErrorCode, string> = {
   DivideByZero: "Không thể chia cho 0",
@@ -48,9 +49,9 @@ const formulaErrorLabels: Record<FormulaErrorCode, string> = {
   InvalidType: "Kiểu dữ liệu không phù hợp",
   IncompatibleSeriesAxis: "Không thể tính trực tiếp giữa dữ liệu theo tháng và dữ liệu theo dự án",
   MissingField: "Không tìm thấy trường dữ liệu",
+  AmbiguousMetricMapping: "Nhiều hàng của cùng dự án đang ánh xạ vào chỉ tiêu này",
   CircularDependency: "Công thức tham chiếu vòng",
-  OutOfPeriodRange: "Tháng tham chiếu nằm ngoài phạm vi",
 };
 
 export const formulaErrorLabel = (code?: FormulaErrorCode) =>
-  code ? formulaErrorLabels[code] : "Không thể tính công thức";
+  translateUi(code ? formulaErrorLabels[code] : "Không thể tính công thức");

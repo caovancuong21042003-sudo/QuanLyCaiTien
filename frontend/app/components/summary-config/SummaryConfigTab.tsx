@@ -34,6 +34,7 @@ import {
   Typography,
 } from "@mui/material";
 import AddRounded from "@mui/icons-material/AddRounded";
+import CloseRounded from "@mui/icons-material/CloseRounded";
 import DeleteOutlineRounded from "@mui/icons-material/DeleteOutlineRounded";
 import EditOutlined from "@mui/icons-material/EditOutlined";
 import SaveRounded from "@mui/icons-material/SaveRounded";
@@ -51,8 +52,11 @@ import {
   type FormulaEditorHandle,
 } from "../formula-builder/FormulaExpressionEditor";
 import { FormulaEditorSurface } from "../formula-builder/FormulaEditorSurface";
+import { MonthlyFormulaPreview } from "../formula-builder/MonthlyFormulaPreview";
+import { DiscardChangesDialog } from "../DiscardChangesDialog";
+import { useKkv } from "../../context/kkv-context";
 import { functionCatalog } from "../../formula/function-catalog";
-import { FormulaEngine } from "../../formula/formula-engine";
+import { useBackendPreview } from "../../services/use-backend-preview";
 import { parseFormula } from "../../formula/parser";
 import { typeCheck } from "../../formula/type-checker";
 import {
@@ -72,11 +76,9 @@ import { useToast } from "../../context/toast-context";
 import { FieldValueDisplay } from "../dynamic-fields/FieldValueDisplay";
 import { fieldScopeLabel, formulaErrorLabel } from "../../domain/field-labels";
 import { formatMonthRange, formatMonthSelectionSummary } from "../../utils/month-range";
-import {
-  defaultMonthlyColumnId,
-  monthlyFieldForSummaryMetric,
-  summaryMetricAsField,
-} from "../../domain/metadata";
+import { defaultMonthlyColumnId, summaryMetricAsField } from "../../domain/metadata";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 type UpdateState = (updater: (state: KkvState) => KkvState) => void;
 type FormulaTarget = Pick<
@@ -106,8 +108,13 @@ function summaryFormulaKey(target: FormulaTarget): string {
 }
 
 function summaryDependencies(ast: FormulaAst): string[] {
-  if (ast.kind === "summaryReference")
+  if (ast.kind === "summaryReference") {
+    const pointsToPast =
+      ast.summaryKind === "row" &&
+      (ast.period?.kind === "previous" || (ast.period?.kind === "offset" && ast.period.amount < 0));
+    if (pointsToPast) return [];
     return [`${ast.summaryKind}|${ast.summaryId}|${ast.metricId}|${ast.columnId}`];
+  }
   if (ast.kind === "binary")
     return [...summaryDependencies(ast.left), ...summaryDependencies(ast.right)];
   if (ast.kind === "function") return ast.args.flatMap(summaryDependencies);
@@ -144,7 +151,11 @@ function createsSummaryCycle(
 }
 
 function firstReferencePeriodKind(ast: FormulaAst): PeriodSelector["kind"] | undefined {
-  if (ast.kind === "fieldReference" || ast.kind === "metricReference")
+  if (
+    ast.kind === "fieldReference" ||
+    ast.kind === "metricReference" ||
+    ast.kind === "summaryReference"
+  )
     return ast.period?.kind ?? "current";
   if (ast.kind === "binary")
     return firstReferencePeriodKind(ast.left) ?? firstReferencePeriodKind(ast.right);
@@ -153,26 +164,22 @@ function firstReferencePeriodKind(ast: FormulaAst): PeriodSelector["kind"] | und
   return undefined;
 }
 
-function summaryBusinessExpression(
-  ast: FormulaAst,
-  state: KkvState,
-  targetKind: SummaryFormulaDefinition["targetKind"],
-): string {
-  const expression = astToBusinessExpression(ast, state);
-  if (targetKind !== "row") return expression;
-  return expression
-    .replaceAll("Từ đầu năm đến tháng này", "Từ đầu năm đến cột hiện tại")
-    .replaceAll("Tháng hiện tại", "Cột hiện tại");
+function summaryBusinessExpression(ast: FormulaAst, state: KkvState): string {
+  return astToBusinessExpression(ast, state);
 }
 
 export function SummaryConfigTab({
   state,
   updateState,
+  projectCounts,
 }: {
   state: KkvState;
   updateState: UpdateState;
+  projectCounts?: Readonly<Record<string, number>>;
 }) {
+  useI18n();
   const [columnDraft, setColumnDraft] = useState<SummaryColumnDefinition | null>(null);
+  const [columnAppliedRowIds, setColumnAppliedRowIds] = useState<string[]>([]);
   const [rowDraft, setRowDraft] = useState<SummaryRowDefinition | null>(null);
   const [formulaTarget, setFormulaTarget] = useState<FormulaTarget | null>(null);
   const [summarySelection, setSummarySelection] = useState<SummarySelection>(() => ({
@@ -186,6 +193,11 @@ export function SummaryConfigTab({
 
   const openNewColumn = () => {
     setError(null);
+    setColumnAppliedRowIds(
+      state.summaryRows
+        .filter((row) => row.summaryColumnIds.length > 0)
+        .map((row) => row.id),
+    );
     setColumnDraft({
       id: "",
       code: "",
@@ -199,8 +211,18 @@ export function SummaryConfigTab({
 
   const saveColumn = () => {
     if (!columnDraft) return;
-    if (!columnDraft.label.trim()) return setError("Tên cột tổng hợp không được để trống.");
-    if (!columnDraft.columnIds.length) return setError("Hãy chọn ít nhất một cột kết quả.");
+    if (!columnDraft.label.trim()) return setError(translateUi("Tên cột tổng hợp không được để trống."));
+    const normalizedLabel = columnDraft.label.trim().toLocaleLowerCase("vi");
+    if (
+      state.summaryColumns.some(
+        (item) =>
+          item.id !== columnDraft.id &&
+          item.label.trim().toLocaleLowerCase("vi") === normalizedLabel,
+      )
+    ) {
+      return setError(translateUi("Tên cột tổng hợp đã tồn tại. Vui lòng chọn tên khác."));
+    }
+    if (!columnDraft.columnIds.length) return setError(translateUi("Hãy chọn ít nhất một cột kết quả."));
     const existingCodes = state.summaryColumns
       .filter((item) => item.id !== columnDraft.id)
       .map((item) => item.code);
@@ -213,31 +235,43 @@ export function SummaryConfigTab({
       label: columnDraft.label.trim(),
       months: [...new Set(columnDraft.months)].sort((a, b) => a - b),
     };
-    updateState((current) => ({
-      ...current,
-      summaryColumns: current.summaryColumns.some((item) => item.id === saved.id)
-        ? current.summaryColumns.map((item) =>
-            item.id === saved.id
-              ? saved
-              : saved.role === "annual"
-                ? { ...item, role: undefined }
-                : item,
-          )
-        : [
-            ...current.summaryColumns.map((item) =>
-              saved.role === "annual" ? { ...item, role: undefined } : item,
+    updateState((current) => {
+      const isExisting = current.summaryColumns.some((item) => item.id === saved.id);
+      return {
+        ...current,
+        summaryColumns: isExisting
+          ? current.summaryColumns.map((item) =>
+              item.id === saved.id
+                ? saved
+                : saved.role === "annual"
+                  ? { ...item, role: undefined }
+                  : item,
+            )
+          : [
+              ...current.summaryColumns.map((item) =>
+                saved.role === "annual" ? { ...item, role: undefined } : item,
+              ),
+              saved,
+            ],
+        summaryRows: current.summaryRows.map((row) => {
+          const shouldApply = columnAppliedRowIds.includes(row.id);
+          const hasCol = row.summaryColumnIds.includes(saved.id);
+          if (shouldApply && !hasCol)
+            return { ...row, summaryColumnIds: [...row.summaryColumnIds, saved.id] };
+          if (!shouldApply && hasCol)
+            return { ...row, summaryColumnIds: row.summaryColumnIds.filter((id) => id !== saved.id) };
+          return row;
+        }),
+        summaryFormulas: current.summaryFormulas.filter(
+          (formula) =>
+            formula.targetKind !== "column" ||
+            formula.summaryId !== saved.id ||
+            saved.columnIds.includes(
+              current.monthlyColumns.find((column) => column.id === formula.columnId)?.id ?? "",
             ),
-            saved,
-          ],
-      summaryFormulas: current.summaryFormulas.filter(
-        (formula) =>
-          formula.targetKind !== "column" ||
-          formula.summaryId !== saved.id ||
-          saved.columnIds.includes(
-            current.monthlyColumns.find((column) => column.id === formula.columnId)?.id ?? "",
-          ),
-      ),
-    }));
+        ),
+      };
+    });
     setSummarySelection({ targetKind: "column", summaryId: saved.id });
     setFormulaTarget(null);
     setColumnDraft(null);
@@ -276,9 +310,19 @@ export function SummaryConfigTab({
 
   const saveRow = () => {
     if (!rowDraft) return;
-    if (!rowDraft.label.trim()) return setError("Tên dòng tổng hợp không được để trống.");
+    if (!rowDraft.label.trim()) return setError(translateUi("Tên dòng tổng hợp không được để trống."));
+    const normalizedLabel = rowDraft.label.trim().toLocaleLowerCase("vi");
+    if (
+      state.summaryRows.some(
+        (item) =>
+          item.id !== rowDraft.id &&
+          item.label.trim().toLocaleLowerCase("vi") === normalizedLabel,
+      )
+    ) {
+      return setError(translateUi("Tên dòng tổng hợp đã tồn tại. Vui lòng chọn tên khác."));
+    }
     if (!rowDraft.showInMonthlyColumns && !rowDraft.summaryColumnIds.length)
-      return setError("Hãy chọn ít nhất cột tháng hoặc một cột tổng hợp để áp dụng.");
+      return setError(translateUi("Hãy chọn ít nhất cột tháng hoặc một cột tổng hợp để áp dụng."));
     const existingCodes = state.summaryRows
       .filter((item) => item.id !== rowDraft.id)
       .map((item) => item.code);
@@ -345,10 +389,6 @@ export function SummaryConfigTab({
     : activeRow
       ? state.monthlyColumns.map((column) => column.id)
       : [];
-  const matrixFields = state.monthlySummaryMetrics
-    .filter((metric) => metric.enabled && isNumericSemanticType(metric.semanticType))
-    .sort((a, b) => a.sortOrder - b.sortOrder)
-    .map(summaryMetricAsField);
   const selectSummary = (selection: SummarySelection) => {
     setSummarySelection(selection);
     setFormulaTarget(null);
@@ -356,17 +396,14 @@ export function SummaryConfigTab({
 
   return (
     <Stack spacing={2}>
-      <Alert severity="info">
-        Chọn một cột hoặc dòng tổng hợp, sau đó bấm vào ô cần cấu hình. Mỗi trường và cột kết quả có
-        một công thức riêng.
-      </Alert>
+      <Alert severity="info">{translateUi("Chọn một cột hoặc dòng tổng hợp, sau đó bấm vào ô cần cấu hình. Mỗi trường và cột kết quả có một công thức riêng.")}</Alert>
 
       <Box
         sx={{
           display: "grid",
           gridTemplateColumns: {
             xs: "minmax(0, 1fr)",
-            md: "260px minmax(0, 1fr)",
+            md: "310px minmax(0, 1fr)",
           },
           alignItems: "start",
           gap: 2,
@@ -380,7 +417,15 @@ export function SummaryConfigTab({
           onSelect={selectSummary}
           onAddColumn={openNewColumn}
           onAddRow={openNewRow}
-          onEditColumn={(column) => setColumnDraft(structuredClone(column))}
+          onEditColumn={(column) => {
+            setError(null);
+            setColumnAppliedRowIds(
+              state.summaryRows
+                .filter((row) => row.summaryColumnIds.includes(column.id))
+                .map((row) => row.id),
+            );
+            setColumnDraft(structuredClone(column));
+          }}
           onEditRow={(row) => setRowDraft(structuredClone(row))}
           onRemoveColumn={removeColumn}
           onRemoveRow={removeRow}
@@ -391,7 +436,7 @@ export function SummaryConfigTab({
           selection={activeSelection}
           column={activeColumn}
           row={activeRow}
-          fields={matrixFields}
+          projectCounts={projectCounts}
           columnIds={activeColumnIds}
           selectedTarget={formulaTarget}
           onSelectTarget={setFormulaTarget}
@@ -410,8 +455,10 @@ export function SummaryConfigTab({
       <ColumnDialog
         state={state}
         draft={columnDraft}
+        appliedRowIds={columnAppliedRowIds}
         error={error}
         onChange={setColumnDraft}
+        onChangeAppliedRowIds={setColumnAppliedRowIds}
         onClose={() => setColumnDraft(null)}
         onSave={saveColumn}
       />
@@ -452,6 +499,7 @@ function SummaryNavigator({
   onRemoveColumn: (column: SummaryColumnDefinition) => void;
   onRemoveRow: (row: SummaryRowDefinition) => void;
 }) {
+  useI18n();
   const [activeKind, setActiveKind] = useState<"column" | "row">(selection?.targetKind ?? "column");
   useEffect(() => {
     if (selection?.targetKind) setActiveKind(selection.targetKind);
@@ -498,18 +546,35 @@ function SummaryNavigator({
                 {item.label}
               </Typography>
               {targetKind === "column" && "role" in item && item.role === "annual" && (
-                <Chip size="small" label="Kết quả năm" sx={{ height: 20, flexShrink: 0 }} />
+                <Chip size="small" label={translateUi("Kết quả năm")} sx={{ height: 20, flexShrink: 0 }} />
               )}
             </Stack>
-            <Typography variant="caption" color="text.secondary">
-              {countFormulas(targetKind, item.id)} ô đã cấu hình
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+              {countFormulas(targetKind, item.id)} {translateUi("ô đã cấu hình")}
             </Typography>
+            {targetKind === "row" && "showInMonthlyColumns" in item && (
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                noWrap
+                sx={{ display: "block", fontSize: 11, opacity: 0.8 }}
+              >
+                {[
+                  item.showInMonthlyColumns ? translateUi("12 tháng") : "",
+                  ...item.summaryColumnIds
+                    .map((id) => columns.find((col) => col.id === id)?.label)
+                    .filter(Boolean),
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || translateUi("Chưa chọn vị trí hiển thị")}
+              </Typography>
+            )}
           </Box>
         </Button>
-        <IconButton size="small" aria-label={`Sửa ${item.label}`} onClick={onEdit}>
+        <IconButton size="small" aria-label={translateUi(`Sửa ${item.label}`)} onClick={onEdit}>
           <EditOutlined fontSize="small" />
         </IconButton>
-        <IconButton size="small" color="error" aria-label={`Xóa ${item.label}`} onClick={onRemove}>
+        <IconButton size="small" color="error" aria-label={translateUi(`Xóa ${item.label}`)} onClick={onRemove}>
           <DeleteOutlineRounded fontSize="small" />
         </IconButton>
       </Box>
@@ -531,12 +596,12 @@ function SummaryNavigator({
               variant="fullWidth"
               sx={{ flex: 1, minWidth: 0 }}
             >
-              <Tab value="column" label={`Cột (${columns.length})`} />
-              <Tab value="row" label={`Dòng (${rows.length})`} />
+              <Tab value="column" label={translateUi(`Cột (${columns.length})`)} />
+              <Tab value="row" label={translateUi(`Dòng (${rows.length})`)} />
             </Tabs>
             <IconButton
               size="small"
-              aria-label={activeKind === "column" ? "Thêm cột tổng hợp" : "Thêm dòng tổng hợp"}
+              aria-label={activeKind === "column" ? translateUi("Thêm cột tổng hợp") : translateUi("Thêm dòng tổng hợp")}
               onClick={activeKind === "column" ? onAddColumn : onAddRow}
               sx={{ ml: 0.5 }}
             >
@@ -563,14 +628,10 @@ function SummaryNavigator({
                   ),
                 )}
             {activeKind === "column" && !columns.length && (
-              <Typography variant="caption" color="text.secondary">
-                Chưa có cột tổng hợp.
-              </Typography>
+              <Typography variant="caption" color="text.secondary">{translateUi("Chưa có cột tổng hợp.")}</Typography>
             )}
             {activeKind === "row" && !rows.length && (
-              <Typography variant="caption" color="text.secondary">
-                Chưa có dòng tổng hợp.
-              </Typography>
+              <Typography variant="caption" color="text.secondary">{translateUi("Chưa có dòng tổng hợp.")}</Typography>
             )}
           </Stack>
         </Stack>
@@ -584,7 +645,7 @@ function SummaryFormulaMatrix({
   selection,
   column,
   row,
-  fields,
+  projectCounts,
   columnIds,
   selectedTarget,
   onSelectTarget,
@@ -593,35 +654,53 @@ function SummaryFormulaMatrix({
   selection: SummarySelection | null;
   column?: SummaryColumnDefinition;
   row?: SummaryRowDefinition;
-  fields: KkvState["fieldDefinitions"];
+  projectCounts?: Readonly<Record<string, number>>;
   columnIds: string[];
   selectedTarget: FormulaTarget | null;
   onSelectTarget: (target: FormulaTarget) => void;
 }) {
+  useI18n();
   if (!selection) {
     return (
       <Card variant="outlined">
         <CardContent>
-          <Alert severity="info">Hãy thêm một cột hoặc dòng tổng hợp để bắt đầu.</Alert>
+          <Alert severity="info">{translateUi("Hãy thêm một cột hoặc dòng tổng hợp để bắt đầu.")}</Alert>
         </CardContent>
       </Card>
     );
   }
+  const configuredByMetric = new Set(
+    state.summaryFormulas
+      .filter(
+        (formula) =>
+          formula.targetKind === selection.targetKind &&
+          formula.summaryId === selection.summaryId &&
+          columnIds.includes(formula.columnId),
+      )
+      .map((formula) => formula.metricId),
+  );
+  const metrics = state.monthlySummaryMetrics
+    .filter(
+      (metric) =>
+        isNumericSemanticType(metric.semanticType) &&
+        (metric.enabled || configuredByMetric.has(metric.id)),
+    )
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 
-  const label = column?.label ?? row?.label ?? "Vùng tổng hợp";
+  const label = column?.label ?? row?.label ?? translateUi("Vùng tổng hợp");
   const description = column
-    ? `Phạm vi mặc định: ${formatMonthRange(
+    ? translateUi(`Phạm vi mặc định: ${formatMonthRange(
         column.months,
         state.periods.map((period) => period.month),
-      )}`
-    : `Dùng cùng công thức cho ${[
+      )}`)
+    : translateUi(`Dùng cùng công thức cho ${[
         row?.showInMonthlyColumns ? "các cột tháng" : "",
         ...(row?.summaryColumnIds.map(
           (id) => state.summaryColumns.find((item) => item.id === id)?.label ?? id,
         ) ?? []),
       ]
         .filter(Boolean)
-        .join(" và ")}.`;
+        .join(" và ")}.`);
 
   return (
     <Card variant="outlined" sx={{ minWidth: 0 }}>
@@ -631,47 +710,42 @@ function SummaryFormulaMatrix({
           <Typography variant="body2" color="text.secondary">
             {description}
           </Typography>
-          <Typography variant="caption" color="text.secondary">
-            Bấm trực tiếp vào một ô để xem hoặc chỉnh công thức của đúng ô đó.
-          </Typography>
         </Box>
         <TableContainer sx={{ overflowX: "auto" }}>
-          <Table size="small" sx={{ minWidth: 560 }}>
+          <Table size="small" sx={{ minWidth: 460 }}>
             <TableHead>
               <TableRow>
-                <TableCell sx={{ minWidth: 180 }}>Trường dữ liệu</TableCell>
+                <TableCell sx={{ minWidth: 145 }}>{translateUi("Trường dữ liệu")}</TableCell>
                 {columnIds.map((columnId) => (
-                  <TableCell key={columnId} sx={{ minWidth: 180 }}>
+                  <TableCell key={columnId} sx={{ minWidth: 155 }}>
                     {state.monthlyColumns.find((item) => item.id === columnId)?.label ?? columnId}
                   </TableCell>
                 ))}
               </TableRow>
             </TableHead>
             <TableBody>
-              {fields.map((field) => (
-                <TableRow key={field.id} hover>
+              {metrics.map((metric) => (
+                <TableRow key={metric.id} hover>
                   <TableCell>
                     <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                      {field.label}
+                      {metric.label}
                     </Typography>
                     <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                      {
-                        state.projects.filter((project) =>
-                          monthlyFieldForSummaryMetric(state, project.id, field.id),
-                        ).length
-                      }{" "}
-                      dự án đã ánh xạ
+                      {projectCounts
+                        ? translateUi(`${projectCounts[metric.id] ?? 0} dự án đã ánh xạ`)
+                        : translateUi("Chưa có số dự án ánh xạ")}
+                      {!metric.enabled && translateUi(" · Ngừng chọn mới")}
                     </Typography>
-                    {field.suffix && (
+                    {metric.suffix && (
                       <Typography variant="caption" color="text.secondary">
-                        {field.suffix}
+                        {metric.suffix}
                       </Typography>
                     )}
                   </TableCell>
                   {columnIds.map((columnId) => {
                     const target: FormulaTarget = {
                       ...selection,
-                      metricId: field.id,
+                      metricId: metric.id,
                       columnId,
                     };
                     const configured = state.summaryFormulas.find(
@@ -692,6 +766,7 @@ function SummaryFormulaMatrix({
                           fullWidth
                           color={configured ? "primary" : "inherit"}
                           variant={selected ? "contained" : configured ? "outlined" : "text"}
+                          disabled={!configured && !metric.enabled}
                           onClick={() => onSelectTarget(target)}
                           sx={{
                             minHeight: 52,
@@ -702,7 +777,11 @@ function SummaryFormulaMatrix({
                         >
                           <Box sx={{ minWidth: 0, width: "100%" }}>
                             <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                              {configured ? "Đã cấu hình" : "Chưa cấu hình"}
+                              {configured
+                                ? translateUi("Đã cấu hình")
+                                : metric.enabled
+                                  ? translateUi("Chưa cấu hình")
+                                  : translateUi("Ngừng chọn mới")}
                             </Typography>
                             {configured && (
                               <Typography
@@ -710,11 +789,7 @@ function SummaryFormulaMatrix({
                                 noWrap
                                 sx={{ display: "block", opacity: 0.8 }}
                               >
-                                {summaryBusinessExpression(
-                                  configured.formula.ast,
-                                  state,
-                                  selection.targetKind,
-                                )}
+                                {summaryBusinessExpression(configured.formula.ast, state)}
                               </Typography>
                             )}
                           </Box>
@@ -735,42 +810,47 @@ function SummaryFormulaMatrix({
 function ColumnDialog({
   state,
   draft,
+  appliedRowIds,
   error,
   onChange,
+  onChangeAppliedRowIds,
   onClose,
   onSave,
 }: {
   state: KkvState;
   draft: SummaryColumnDefinition | null;
+  appliedRowIds: string[];
   error: string | null;
   onChange: (value: SummaryColumnDefinition) => void;
+  onChangeAppliedRowIds: (value: string[]) => void;
   onClose: () => void;
   onSave: () => void;
 }) {
+  useI18n();
   return (
     <Dialog open={Boolean(draft)} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>{draft?.id ? "Sửa cột tổng hợp" : "Thêm cột tổng hợp"}</DialogTitle>
+      <DialogTitle>{draft?.id ? translateUi("Sửa cột tổng hợp") : translateUi("Thêm cột tổng hợp")}</DialogTitle>
       {draft && (
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
             {error && <Alert severity="warning">{error}</Alert>}
             <TextField
               autoFocus
-              label="Tên cột"
+              label={translateUi("Tên cột")}
               value={draft.label}
               onChange={(event) => onChange({ ...draft, label: event.target.value })}
             />
             <MultiColumnSelect
               state={state}
-              label="Cột kết quả bên trong"
+              label={translateUi("Cột kết quả bên trong")}
               value={draft.columnIds}
               onChange={(columnIds) => onChange({ ...draft, columnIds })}
             />
             <FormControl fullWidth>
-              <InputLabel>Phạm vi tháng mặc định khi chèn field</InputLabel>
+              <InputLabel>{translateUi("Phạm vi tháng mặc định khi chèn chỉ tiêu")}</InputLabel>
               <Select
                 multiple
-                label="Phạm vi tháng mặc định khi chèn field"
+                label={translateUi("Phạm vi tháng mặc định khi chèn chỉ tiêu")}
                 value={draft.months}
                 onChange={(event) => onChange({ ...draft, months: event.target.value as number[] })}
                 renderValue={(items) =>
@@ -788,13 +868,40 @@ function ColumnDialog({
                 ))}
               </Select>
             </FormControl>
-            <Typography variant="caption" color="text.secondary">
-              Đây chỉ là giá trị gợi ý khi tạo công thức mới. Công thức của từng field vẫn có thể
-              chọn khoảng tháng khác.
-            </Typography>
+            <Typography variant="caption" color="text.secondary">{translateUi("Đây chỉ là giá trị gợi ý khi tạo công thức mới. Công thức của từng chỉ tiêu vẫn có thể chọn khoảng tháng khác.")}</Typography>
+            {state.summaryRows.length > 0 && (
+              <FormControl fullWidth>
+                <InputLabel>{translateUi("Dòng tổng hợp hiển thị dưới cột này")}</InputLabel>
+                <Select
+                  multiple
+                  label={translateUi("Dòng tổng hợp hiển thị dưới cột này")}
+                  value={appliedRowIds}
+                  onChange={(event) => onChangeAppliedRowIds(event.target.value as string[])}
+                  renderValue={(ids) =>
+                    ids.length
+                      ? ids
+                          .map(
+                            (id) =>
+                              state.summaryRows.find((row) => row.id === id)?.label ?? id,
+                          )
+                          .join(", ")
+                      : translateUi("Không hiện ở chân bảng")
+                  }
+                >
+                  {[...state.summaryRows]
+                    .sort((a, b) => a.sortOrder - b.sortOrder)
+                    .map((row) => (
+                      <MenuItem key={row.id} value={row.id}>
+                        <Checkbox checked={appliedRowIds.includes(row.id)} />
+                        <ListItemText primary={row.label} />
+                      </MenuItem>
+                    ))}
+                </Select>
+              </FormControl>
+            )}
             <TextField
               type="number"
-              label="Thứ tự"
+              label={translateUi("Thứ tự")}
               value={draft.sortOrder}
               onChange={(event) => onChange({ ...draft, sortOrder: Number(event.target.value) })}
             />
@@ -810,7 +917,7 @@ function ColumnDialog({
                   }
                 />
               }
-              label="Dùng làm cột kết quả năm trên trang dự án"
+              label={translateUi("Dùng làm cột kết quả năm trên trang dự án")}
             />
             <FormControlLabel
               control={
@@ -819,16 +926,14 @@ function ColumnDialog({
                   onChange={(event) => onChange({ ...draft, enabled: event.target.checked })}
                 />
               }
-              label="Hiển thị trên bảng tổng hợp"
+              label={translateUi("Hiển thị trên bảng tổng hợp")}
             />
           </Stack>
         </DialogContent>
       )}
       <DialogActions>
-        <Button onClick={onClose}>Hủy</Button>
-        <Button variant="contained" onClick={onSave}>
-          Lưu cột
-        </Button>
+        <Button onClick={onClose}>{translateUi("Hủy")}</Button>
+        <Button variant="contained" onClick={onSave}>{translateUi("Lưu cột")}</Button>
       </DialogActions>
     </Dialog>
   );
@@ -849,16 +954,17 @@ function RowDialog({
   onClose: () => void;
   onSave: () => void;
 }) {
+  useI18n();
   return (
     <Dialog open={Boolean(draft)} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>{draft?.id ? "Sửa dòng tổng hợp" : "Thêm dòng tổng hợp"}</DialogTitle>
+      <DialogTitle>{draft?.id ? translateUi("Sửa dòng tổng hợp") : translateUi("Thêm dòng tổng hợp")}</DialogTitle>
       {draft && (
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
             {error && <Alert severity="warning">{error}</Alert>}
             <TextField
               autoFocus
-              label="Tên dòng"
+              label={translateUi("Tên dòng")}
               value={draft.label}
               onChange={(event) => onChange({ ...draft, label: event.target.value })}
             />
@@ -871,13 +977,13 @@ function RowDialog({
                   }
                 />
               }
-              label="Hiển thị dưới các cột tháng"
+              label={translateUi("Hiển thị dưới các cột tháng")}
             />
             <FormControl fullWidth>
-              <InputLabel>Áp dụng cho cột tổng hợp</InputLabel>
+              <InputLabel>{translateUi("Áp dụng cho cột tổng hợp")}</InputLabel>
               <Select
                 multiple
-                label="Áp dụng cho cột tổng hợp"
+                label={translateUi("Áp dụng cho cột tổng hợp")}
                 value={draft.summaryColumnIds}
                 onChange={(event) =>
                   onChange({
@@ -901,13 +1007,10 @@ function RowDialog({
                 ))}
               </Select>
             </FormControl>
-            <Typography variant="caption" color="text.secondary">
-              Công thức của dòng sẽ dùng lại cho các cột đã chọn. Ở ô giao, hệ thống tổng hợp kết
-              quả cột của từng dự án thay vì tính lại trực tiếp từ dữ liệu tháng.
-            </Typography>
+            <Typography variant="caption" color="text.secondary">{translateUi("Công thức của dòng sẽ dùng lại cho các cột đã chọn. Ở ô giao, hệ thống tổng hợp kết quả cột của từng dự án thay vì tính lại trực tiếp từ dữ liệu tháng.")}</Typography>
             <TextField
               type="number"
-              label="Thứ tự"
+              label={translateUi("Thứ tự")}
               value={draft.sortOrder}
               onChange={(event) => onChange({ ...draft, sortOrder: Number(event.target.value) })}
             />
@@ -918,16 +1021,14 @@ function RowDialog({
                   onChange={(event) => onChange({ ...draft, enabled: event.target.checked })}
                 />
               }
-              label="Hiển thị trên bảng tổng hợp"
+              label={translateUi("Hiển thị trên bảng tổng hợp")}
             />
           </Stack>
         </DialogContent>
       )}
       <DialogActions>
-        <Button onClick={onClose}>Hủy</Button>
-        <Button variant="contained" onClick={onSave}>
-          Lưu dòng
-        </Button>
+        <Button onClick={onClose}>{translateUi("Hủy")}</Button>
+        <Button variant="contained" onClick={onSave}>{translateUi("Lưu dòng")}</Button>
       </DialogActions>
     </Dialog>
   );
@@ -944,6 +1045,7 @@ function MultiColumnSelect({
   value: string[];
   onChange: (value: string[]) => void;
 }) {
+  useI18n();
   return (
     <FormControl fullWidth>
       <InputLabel>{label}</InputLabel>
@@ -980,29 +1082,37 @@ function SummaryFormulaEditor({
   updateState: UpdateState;
   onClose: () => void;
 }) {
+  useI18n();
   const { showToast } = useToast();
+  const { saveChanges } = useKkv();
   const editorRef = useRef<FormulaEditorHandle>(null);
   const [tokens, setTokens] = useState<DisplayToken[]>([]);
   const [revision, setRevision] = useState(0);
   const [expression, setExpression] = useState({ internal: "", business: "" });
+  const [savedExpression, setSavedExpression] = useState("");
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [referenceColumn, setReferenceColumn] = useState(defaultMonthlyColumnId(state));
-  const [periodKind, setPeriodKind] = useState<"current" | "range" | "selected" | "ytd">("range");
+  const [periodKind, setPeriodKind] = useState<
+    "current" | "previous" | "range" | "selected" | "ytd"
+  >("range");
   const [fromMonth, setFromMonth] = useState(1);
   const [toMonth, setToMonth] = useState(12);
   const [selectedMonths, setSelectedMonths] = useState<number[]>([1, 2, 3, 4, 5, 6]);
-  const [referenceProjectScope, setReferenceProjectScope] = useState<"all" | "filtered">(
-    "filtered",
-  );
   const [fieldSearch, setFieldSearch] = useState("");
   const [message, setMessage] = useState<string | null>(null);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [referenceDialogOpen, setReferenceDialogOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const formulaFields = state.monthlySummaryMetrics
-    .filter((metric) => metric.enabled && isNumericSemanticType(metric.semanticType))
+    .filter((metric) => isNumericSemanticType(metric.semanticType))
     .sort((first, second) => first.sortOrder - second.sortOrder)
     .map(summaryMetricAsField);
   const normalizedFieldSearch = fieldSearch.trim().toLocaleLowerCase("vi");
-  const referenceFields = formulaFields.filter((field) =>
+  const enabledMetricIds = new Set(
+    state.monthlySummaryMetrics.filter((metric) => metric.enabled).map((metric) => metric.id),
+  );
+  const selectableFields = formulaFields.filter((field) => enabledMetricIds.has(field.id));
+  const referenceFields = selectableFields.filter((field) =>
     normalizedFieldSearch
       ? `${field.label} ${field.id} ${field.suffix ?? ""}`
           .toLocaleLowerCase("vi")
@@ -1028,6 +1138,7 @@ function SummaryFormulaEditor({
   );
   const availableSummaryRows = state.summaryRows.filter(
     (row) =>
+      enabledMetricIds.has(target.metricId) &&
       row.enabled &&
       state.summaryFormulas.some(
         (formula) =>
@@ -1039,6 +1150,7 @@ function SummaryFormulaEditor({
   );
   const availableSummaryColumns = state.summaryColumns.filter(
     (column) =>
+      enabledMetricIds.has(target.metricId) &&
       column.enabled &&
       state.summaryFormulas.some(
         (formula) =>
@@ -1057,32 +1169,29 @@ function SummaryFormulaEditor({
         formula.metricId === next.metricId &&
         formula.columnId === next.columnId,
     );
-    setTokens(
-      found
-        ? formulaToTokens(found.formula, state).map((token) => ({
-            ...token,
-            label:
-              next.targetKind === "row"
-                ? token.label
-                    .replaceAll("Từ đầu năm đến tháng này", "Từ đầu năm đến cột hiện tại")
-                    .replaceAll("Tháng hiện tại", "Cột hiện tại")
-                : token.label,
-          }))
-        : [],
+    const initialTokens = found
+      ? formulaToTokens(found.formula, state, undefined, next.columnId)
+      : [];
+    setTokens(initialTokens);
+    setSavedExpression(
+      initialTokens
+        .map((token) => token.raw)
+        .join(" ")
+        .trim(),
     );
     setRevision((value) => value + 1);
     setExpression({ internal: "", business: "" });
     setReferenceColumn(next.columnId);
-    setReferenceProjectScope((found && aggregateProjectScope(found.formula.ast)) || "filtered");
     const column = state.summaryColumns.find((item) => item.id === next.summaryId);
     if (next.targetKind === "column" && column?.months.length) {
       setPeriodKind("selected");
       setSelectedMonths(column.months);
     } else {
+      const referencePeriod = firstReferencePeriodKind(
+        found?.formula.ast ?? { kind: "literal", value: 0 },
+      );
       setPeriodKind(
-        firstReferencePeriodKind(found?.formula.ast ?? { kind: "literal", value: 0 }) === "ytd"
-          ? "ytd"
-          : "current",
+        referencePeriod === "previous" ? "previous" : referencePeriod === "ytd" ? "ytd" : "current",
       );
     }
     setMessage(null);
@@ -1105,10 +1214,10 @@ function SummaryFormulaEditor({
   };
 
   const addReference = (fieldId: string) => {
-    const field = formulaFields.find((item) => item.id === fieldId);
+    const field = selectableFields.find((item) => item.id === fieldId);
     if (!field) return;
     const referencePeriod = field.scope === "project" ? undefined : period();
-    const projectScope = target.targetKind === "row" ? referenceProjectScope : undefined;
+    const projectScope = target.targetKind === "row" ? "filtered" : undefined;
     editorRef.current?.insertReference({
       fieldId,
       rawReference: `metric:${fieldId}|${referenceColumn}|${periodToSyntax(referencePeriod)}${
@@ -1123,23 +1232,7 @@ function SummaryFormulaEditor({
           : `[${field.label} · ${
               state.monthlyColumns.find((column) => column.id === referenceColumn)?.label ??
               referenceColumn
-            }${
-              referencePeriod
-                ? ` · ${
-                    target.targetKind === "row"
-                      ? referencePeriod.kind === "ytd"
-                        ? "Từ đầu năm đến cột hiện tại"
-                        : "Cột hiện tại"
-                      : periodLabel(referencePeriod)
-                  }`
-                : ""
-            }${
-              projectScope === "filtered"
-                ? " · Các dự án theo bộ lọc"
-                : projectScope === "all"
-                  ? " · Tất cả dự án"
-                  : ""
-            }]`,
+            }${referencePeriod ? ` · ${periodLabel(referencePeriod)}` : ""}]`,
     });
   };
 
@@ -1150,39 +1243,38 @@ function SummaryFormulaEditor({
         : state.summaryColumns.find((item) => item.id === summaryId);
     if (!summary || !targetField) return;
     const projectScope =
-      summaryKind === "column" && target.targetKind === "row" ? referenceProjectScope : undefined;
+      summaryKind === "column" && target.targetKind === "row" ? "filtered" : undefined;
+    const referencePeriod = summaryKind === "row" ? period() : undefined;
     const columnLabel =
       state.monthlyColumns.find((column) => column.id === referenceColumn)?.label ??
       referenceColumn;
     editorRef.current?.insertReference({
       fieldId: target.metricId,
-      rawReference: `summary:${summaryKind}|${summaryId}|${target.metricId}|${referenceColumn}${
-        projectScope ? `|${projectScope}` : ""
-      }`,
-      label: `[${summary.label} · ${targetField.label} · ${columnLabel} · ${
-        summaryKind === "row" ? "Cột hiện tại" : "Kết quả cột"
-      }${
-        projectScope === "filtered"
-          ? " · Các dự án theo bộ lọc"
-          : projectScope === "all"
-            ? " · Tất cả dự án"
-            : ""
-      }]`,
+      rawReference: `summary:${summaryKind}|${summaryId}|${target.metricId}|${referenceColumn}|${periodToSyntax(
+        referencePeriod,
+      )}${projectScope ? `|${projectScope}` : ""}`,
+      columnId: referenceColumn,
+      period: referencePeriod ? periodToSyntax(referencePeriod) : undefined,
+      projectScope,
+      label: translateUi(`[${summary.label} · ${targetField.label} · ${columnLabel} · ${
+        summaryKind === "row" ? periodLabel(referencePeriod) : "Kết quả cột"
+      }]`),
     });
   };
 
-  const save = () => {
-    if (!targetField) return;
+  const save = async () => {
+    if (!targetField || saving) return;
+    setSaving(true);
     try {
       const analysis = analyzeParentheses(expression.internal);
-      if (analysis.unexpectedClosingIndexes.length) throw new Error("Ngoặc đóng không hợp lệ.");
+      if (analysis.unexpectedClosingIndexes.length) throw new Error(translateUi("Ngoặc đóng không hợp lệ."));
       const completed = completeMissingClosingParentheses(expression.internal);
       const ast = parseFormula(completed.source);
       if (createsSummaryCycle(state, target, ast))
-        throw new Error("Công thức tạo vòng lặp giữa các kết quả tổng hợp.");
+        throw new Error(translateUi("Công thức tạo vòng lặp giữa các kết quả tổng hợp."));
       const resultType = typeCheck(ast, formulaFields);
       if (String(resultType).startsWith("Series<"))
-        throw new Error("Công thức tổng hợp phải trả về một giá trị, hãy dùng SUM, AVG, LAST…");
+        throw new Error(translateUi("Công thức tổng hợp phải trả về một giá trị, hãy dùng SUM, AVG, LAST…"));
       const saved: SummaryFormulaDefinition = {
         id: existing?.id ?? createClientId("summary-formula"),
         ...target,
@@ -1200,11 +1292,26 @@ function SummaryFormulaEditor({
           ? current.summaryFormulas.map((item) => (item.id === saved.id ? saved : item))
           : [...current.summaryFormulas, saved],
       }));
+      await saveChanges();
+      if (completed.addedCount) editorRef.current?.appendClosingParentheses(completed.addedCount);
+      setSavedExpression(completed.source.replace(/\s+/g, " ").trim());
       setMessage(null);
-      showToast("Đã lưu công thức tổng hợp.");
+      showToast(
+        completed.addedCount
+          ? translateUi(`Đã tự bổ sung ${completed.addedCount} dấu ) ở cuối và lưu công thức tổng hợp.`)
+          : translateUi("Đã lưu công thức tổng hợp."),
+      );
     } catch (caught) {
-      setMessage(caught instanceof Error ? caught.message : "Công thức không hợp lệ.");
+      setMessage(caught instanceof Error ? caught.message : translateUi("Công thức không hợp lệ."));
+    } finally {
+      setSaving(false);
     }
+  };
+  const requestClose = () => {
+    if (saving) return;
+    if (expression.internal.replace(/\s+/g, " ").trim() !== savedExpression.replace(/\s+/g, " ").trim())
+      setDiscardOpen(true);
+    else onClose();
   };
 
   const previewAst = useMemo(() => {
@@ -1218,19 +1325,19 @@ function SummaryFormulaEditor({
   }, [existing?.formula.ast, expression.internal, state.monthlySummaryMetrics]);
 
   const parenthesisAnalysis = analyzeParentheses(expression.internal);
-  const summaryLabel = summaryColumn?.label ?? summaryRow?.label ?? "Vùng tổng hợp";
+  const summaryLabel = summaryColumn?.label ?? summaryRow?.label ?? translateUi("Vùng tổng hợp");
   const targetColumnLabel = targetColumn?.label ?? target.columnId;
-  const referenceColumnLabel =
-    state.monthlyColumns.find((column) => column.id === referenceColumn)?.label ?? referenceColumn;
   const periodSummary =
     target.targetKind === "row"
       ? periodKind === "ytd"
-        ? "Từ đầu năm đến cột hiện tại"
-        : "Cột hiện tại"
+        ? translateUi("Từ đầu năm đến tháng hiện tại")
+        : periodKind === "previous"
+          ? translateUi("Tháng trước")
+          : translateUi("Tháng hiện tại")
       : periodKind === "current"
-        ? "Tháng hiện tại"
+        ? translateUi("Tháng hiện tại")
         : periodKind === "ytd"
-          ? "Từ đầu năm đến tháng hiện tại"
+          ? translateUi("Từ đầu năm đến tháng hiện tại")
           : formatMonthSelectionSummary(
               periodKind === "range"
                 ? Array.from(
@@ -1240,6 +1347,12 @@ function SummaryFormulaEditor({
                 : selectedMonths,
               state.periods.map((item) => item.month),
             );
+  const applicationSummary =
+    target.targetKind === "row"
+      ? translateUi("Áp dụng tất cả các tháng")
+      : periodSummary === "Tất cả các tháng"
+        ? translateUi("Áp dụng tất cả các tháng")
+        : translateUi(`Áp dụng ${periodSummary}`);
 
   const removeFormula = () => {
     if (!existing) return;
@@ -1248,7 +1361,7 @@ function SummaryFormulaEditor({
       summaryFormulas: current.summaryFormulas.filter((item) => item.id !== existing.id),
     }));
     setDeleteConfirmOpen(false);
-    showToast("Đã xóa công thức tổng hợp.");
+    showToast(translateUi("Đã xóa công thức tổng hợp."));
     onClose();
   };
 
@@ -1256,14 +1369,16 @@ function SummaryFormulaEditor({
     <>
       <FormulaEditorSurface
         open
-        title={existing ? "Sửa công thức tổng hợp" : "Tạo công thức tổng hợp"}
+        title={existing ? translateUi("Sửa công thức tổng hợp") : translateUi("Tạo công thức tổng hợp")}
         context={`${summaryLabel} / ${targetField?.label ?? target.metricId} / ${targetColumnLabel}`}
         actions={
-          <Button size="small" variant="outlined" onClick={() => setAdvancedOpen(true)}>
-            Tùy chọn nâng cao
-          </Button>
+          <Stack direction="row" sx={{ alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
+            <Chip size="small" variant="outlined" label={applicationSummary} />
+            <Button size="small" onClick={() => setReferenceDialogOpen(true)}>{translateUi("Thay đổi")}</Button>
+          </Stack>
         }
-        onClose={onClose}
+        onClose={requestClose}
+        saving={saving}
       >
         <Box
           sx={{
@@ -1310,15 +1425,11 @@ function SummaryFormulaEditor({
                 sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}
               >
                 <Box>
-                  <Typography variant="overline" color="primary">
-                    1 · Công thức tổng hợp
-                  </Typography>
-                  <Typography variant="h6">Soạn biểu thức</Typography>
+                  <Typography variant="overline" color="primary">{translateUi("1 · Công thức tổng hợp")}</Typography>
+                  <Typography variant="h6">{translateUi("Soạn biểu thức")}</Typography>
                 </Box>
                 {existing && (
-                  <Button color="error" onClick={() => setDeleteConfirmOpen(true)}>
-                    Xóa công thức
-                  </Button>
+                  <Button color="error" onClick={() => setDeleteConfirmOpen(true)}>{translateUi("Xóa công thức")}</Button>
                 )}
               </Stack>
 
@@ -1327,6 +1438,31 @@ function SummaryFormulaEditor({
                 tokens={tokens}
                 revision={revision}
                 onChange={setExpression}
+                referenceContext={{
+                  state,
+                  fields: selectableFields,
+                  columnId: target.columnId,
+                  validate: (reference) => {
+                    if (
+                      reference.kind === "summaryReference" &&
+                      reference.summaryKind === target.targetKind &&
+                      reference.summaryId === target.summaryId &&
+                      reference.metricId === target.metricId &&
+                      reference.columnId === target.columnId &&
+                      (!reference.period || reference.period.kind === "current")
+                    ) {
+                      return translateUi("Không thể tự tham chiếu chính ô tổng hợp đang cấu hình ở cùng kỳ.");
+                    }
+                    if (
+                      target.targetKind === "row" &&
+                      reference.period &&
+                      !["current", "previous", "ytd"].includes(reference.period.kind)
+                    ) {
+                      return translateUi("Công thức dòng tổng hợp chỉ hỗ trợ kỳ Tháng hiện tại, Tháng trước hoặc Từ đầu năm đến hiện tại.");
+                    }
+                    return undefined;
+                  },
+                }}
               />
 
               {parenthesisAnalysis.missingClosingCount > 0 &&
@@ -1343,30 +1479,13 @@ function SummaryFormulaEditor({
                             parenthesisAnalysis.missingClosingCount,
                           )
                         }
-                      >
-                        Bổ sung ngay
-                      </Button>
+                      >{translateUi("Bổ sung ngay")}</Button>
                     }
-                  >
-                    Thiếu {parenthesisAnalysis.missingClosingCount} dấu ) ở cuối công thức. Khi lưu,
-                    hệ thống sẽ tự bổ sung.
-                  </Alert>
+                  >{translateUi("Thiếu")} {parenthesisAnalysis.missingClosingCount} {translateUi("dấu ) ở cuối công thức. Khi lưu, hệ thống sẽ tự bổ sung.")}</Alert>
                 )}
               {parenthesisAnalysis.unexpectedClosingIndexes.length > 0 && (
-                <Alert severity="error" sx={{ mt: 1 }}>
-                  Dấu ) tại vị trí {parenthesisAnalysis.unexpectedClosingIndexes[0] + 1} không có
-                  dấu ( tương ứng.
-                </Alert>
+                <Alert severity="error" sx={{ mt: 1 }}>{translateUi("Dấu ) tại vị trí")} {parenthesisAnalysis.unexpectedClosingIndexes[0] + 1} {translateUi("không có dấu ( tương ứng.")}</Alert>
               )}
-
-              <Typography
-                variant="caption"
-                color="text.secondary"
-                sx={{ display: "block", mt: 0.75 }}
-              >
-                Ctrl+Z để hoàn tác. Bấm vào một trường tham chiếu rồi nhấn Backspace hoặc Delete để
-                xóa.
-              </Typography>
 
               {previewAst && targetField && (
                 <SummaryFormulaPreview
@@ -1383,8 +1502,13 @@ function SummaryFormulaEditor({
                   direction={{ xs: "column", sm: "row" }}
                   sx={{ justifyContent: "flex-end", alignItems: { sm: "center" }, gap: 1 }}
                 >
-                  <Button variant="contained" startIcon={<SaveRounded />} onClick={save}>
-                    Lưu công thức
+                  <Button
+                    variant="contained"
+                    startIcon={<SaveRounded />}
+                    onClick={save}
+                    disabled={saving}
+                  >
+                    {saving ? translateUi("Đang lưu…") : translateUi("Lưu công thức")}
                   </Button>
                 </Stack>
               </Paper>
@@ -1402,34 +1526,20 @@ function SummaryFormulaEditor({
             }}
           >
             <CardContent>
-              <Typography variant="overline" color="primary">
-                2 · Chọn dữ liệu
-              </Typography>
-              <Stack
-                direction="row"
-                sx={{ mt: 0.75, gap: 0.75, alignItems: "center", flexWrap: "wrap" }}
-              >
-                <Chip size="small" variant="outlined" label={`Cột: ${referenceColumnLabel}`} />
-                <Chip size="small" variant="outlined" label={`Thời điểm: ${periodSummary}`} />
-                {target.targetKind === "row" && (
-                  <Chip
-                    size="small"
-                    variant="outlined"
-                    label={
-                      referenceProjectScope === "filtered" ? "Dự án theo bộ lọc" : "Tất cả dự án"
-                    }
-                  />
-                )}
-                <Button size="small" onClick={() => setAdvancedOpen(true)}>
-                  Thay đổi
-                </Button>
-              </Stack>
+              <Typography variant="overline" color="primary">{translateUi("2 · Chọn dữ liệu")}</Typography>
+              <Box sx={{ mt: 0.75 }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => setReferenceDialogOpen(true)}
+                >{translateUi("Thay đổi")}</Button>
+              </Box>
 
               <TextField
                 fullWidth
                 size="small"
-                label="Tìm trường dữ liệu"
-                placeholder="Nhập tên, mã hoặc hậu tố"
+                label={translateUi("Tìm trường dữ liệu")}
+                placeholder={translateUi("Nhập tên, mã hoặc hậu tố")}
                 value={fieldSearch}
                 onChange={(event) => setFieldSearch(event.target.value)}
                 sx={{ mt: 1.25 }}
@@ -1461,22 +1571,18 @@ function SummaryFormulaEditor({
                     </Box>
                   ))}
                   {!referenceFieldGroups.length && (
-                    <Alert severity="info">Không tìm thấy trường phù hợp.</Alert>
+                    <Alert severity="info">{translateUi("Không tìm thấy trường phù hợp.")}</Alert>
                   )}
                 </Stack>
               </Box>
 
               {(availableSummaryRows.length > 0 || availableSummaryColumns.length > 0) && (
                 <Box sx={{ mt: 2, pt: 2, borderTop: 1, borderColor: "divider" }}>
-                  <Typography variant="subtitle2">Kết quả tổng hợp</Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Chèn kết quả đã tính của một dòng hoặc cột tổng hợp khác.
-                  </Typography>
+                  <Typography variant="subtitle2">{translateUi("Kết quả tổng hợp")}</Typography>
+                  <Typography variant="caption" color="text.secondary">{translateUi("Chèn kết quả đã tính của một dòng hoặc cột tổng hợp khác.")}</Typography>
                   {availableSummaryRows.length > 0 && (
                     <Box sx={{ mt: 1 }}>
-                      <Typography variant="caption" color="text.secondary">
-                        Dòng tổng hợp
-                      </Typography>
+                      <Typography variant="caption" color="text.secondary">{translateUi("Dòng tổng hợp")}</Typography>
                       <Stack direction="row" sx={{ gap: 0.75, flexWrap: "wrap", mt: 0.5 }}>
                         {availableSummaryRows.map((row) => (
                           <Chip
@@ -1486,7 +1592,8 @@ function SummaryFormulaEditor({
                             disabled={
                               target.targetKind === "row" &&
                               target.summaryId === row.id &&
-                              target.columnId === referenceColumn
+                              target.columnId === referenceColumn &&
+                              periodKind !== "previous"
                             }
                             label={row.label}
                             onClick={() => addSummaryReference("row", row.id)}
@@ -1497,9 +1604,7 @@ function SummaryFormulaEditor({
                   )}
                   {availableSummaryColumns.length > 0 && (
                     <Box sx={{ mt: 1 }}>
-                      <Typography variant="caption" color="text.secondary">
-                        Cột tổng hợp
-                      </Typography>
+                      <Typography variant="caption" color="text.secondary">{translateUi("Cột tổng hợp")}</Typography>
                       <Stack direction="row" sx={{ gap: 0.75, flexWrap: "wrap", mt: 0.5 }}>
                         {availableSummaryColumns.map((column) => (
                           <Chip
@@ -1534,40 +1639,105 @@ function SummaryFormulaEditor({
             }}
           >
             <CardContent>
-              <Typography variant="overline" color="primary">
-                3 · Hàm và toán tử
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                Gõ trực tiếp số, dấu <strong>+ − * / ^ ( )</strong> hoặc tên hàm. Có thể bắt đầu
-                bằng dấu = như Excel.
-              </Typography>
-              <Stack direction="row" sx={{ gap: 0.75, flexWrap: "wrap", mt: 1.5 }}>
-                {functionCatalog.map((item) => (
-                  <Chip
-                    key={item.code}
-                    clickable
-                    label={item.label}
-                    title={item.description}
-                    onClick={() => editorRef.current?.insertFunction(item.code)}
-                  />
-                ))}
-              </Stack>
+              <Typography variant="overline" color="primary">{translateUi("3 · Hàm và toán tử")}</Typography>
+              {[
+                {
+                  title: translateUi("Tính toán"),
+                  codes: new Set(["ROUND", "ROUNDUP", "ROUNDDOWN", "ABS"]),
+                },
+                {
+                  title: translateUi("Điều kiện"),
+                  codes: new Set([
+                    "IF",
+                    "IFERROR",
+                    "AND",
+                    "OR",
+                    "NOT",
+                    "ISBLANK",
+                    "ISNUMBER",
+                    "ISTEXT",
+                  ]),
+                },
+                {
+                  title: translateUi("Tổng hợp"),
+                  codes: new Set([
+                    "SUM",
+                    "AVERAGE",
+                    "MIN",
+                    "MAX",
+                    "COUNT",
+                    "SUMPRODUCT",
+                    "LAST",
+                    "CUMSUM",
+                  ]),
+                },
+              ].map((group) => {
+                const items = functionCatalog.filter((item) => group.codes.has(item.code));
+                if (!items.length) return null;
+                return (
+                  <Box key={group.title} sx={{ mt: 1.25 }}>
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: "block", fontWeight: 700, mb: 0.75 }}
+                    >
+                      {group.title}
+                    </Typography>
+                    <Stack direction="row" sx={{ gap: 0.75, flexWrap: "wrap" }}>
+                      {items.map((item) => (
+                        <Tooltip
+                          key={item.code}
+                          arrow
+                          title={`${item.syntax} — ${translateUi(item.description)}`}
+                        >
+                          <Chip
+                            clickable
+                            size="small"
+                            label={item.label}
+                            onClick={() => editorRef.current?.insertFunction(item.code)}
+                          />
+                        </Tooltip>
+                      ))}
+                    </Stack>
+                  </Box>
+                );
+              })}
             </CardContent>
           </Card>
         </Box>
       </FormulaEditorSurface>
+      <DiscardChangesDialog
+        open={discardOpen}
+        onContinue={() => setDiscardOpen(false)}
+        onDiscard={onClose}
+      />
 
-      <Dialog open={advancedOpen} onClose={() => setAdvancedOpen(false)} fullWidth maxWidth="md">
-        <DialogTitle>Tùy chọn nâng cao</DialogTitle>
+      <Dialog
+        open={referenceDialogOpen}
+        onClose={() => setReferenceDialogOpen(false)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle sx={{ pr: 7 }}>
+          <Typography variant="h6">{translateUi("Thay đổi tham chiếu")}</Typography>
+          <Typography variant="body2" color="text.secondary">{translateUi("Thiết lập cột, thời điểm và phạm vi dự án cho trường dữ liệu được chèn tiếp theo.")}</Typography>
+          <IconButton
+            aria-label={translateUi("Đóng thay đổi tham chiếu")}
+            onClick={() => setReferenceDialogOpen(false)}
+            sx={{ position: "absolute", right: 12, top: 12 }}
+          >
+            <CloseRounded />
+          </IconButton>
+        </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
             <TextField
               select
               fullWidth
-              label="Cột cho trường chèn tiếp theo"
+              label={translateUi("Cột tham chiếu")}
               value={referenceColumn}
               onChange={(event) => setReferenceColumn(event.target.value)}
-              helperText={`Mặc định theo cột nhận kết quả: ${targetColumnLabel}. Chỉ đổi khi cần tham chiếu chéo.`}
+              helperText={translateUi(`Mặc định theo cột nhận kết quả: ${targetColumnLabel}. Chỉ đổi khi cần tham chiếu chéo.`)}
             >
               {state.monthlyColumns.map((column) => (
                 <MenuItem key={column.id} value={column.id}>
@@ -1577,36 +1747,20 @@ function SummaryFormulaEditor({
             </TextField>
 
             {target.targetKind === "row" ? (
-              <Box
-                sx={{
-                  display: "grid",
-                  gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" },
-                  gap: 1.5,
-                }}
+              <TextField
+                select
+                fullWidth
+                label={translateUi("Thời điểm tham chiếu")}
+                value={periodKind === "previous" || periodKind === "ytd" ? periodKind : "current"}
+                onChange={(event) =>
+                  setPeriodKind(event.target.value as "current" | "previous" | "ytd")
+                }
+                helperText={translateUi("Dòng lũy kế có thể lấy kết quả của chính nó ở tháng trước.")}
               >
-                <TextField
-                  select
-                  label="Phạm vi cột khi chèn trường"
-                  value={periodKind === "ytd" ? "ytd" : "current"}
-                  onChange={(event) => setPeriodKind(event.target.value as "current" | "ytd")}
-                  helperText="Lũy kế lấy dữ liệu từ T1 đến cột tháng đang được tính."
-                >
-                  <MenuItem value="current">Chỉ cột hiện tại</MenuItem>
-                  <MenuItem value="ytd">Từ đầu năm đến cột hiện tại</MenuItem>
-                </TextField>
-                <TextField
-                  select
-                  label="Phạm vi dự án khi chèn trường"
-                  value={referenceProjectScope}
-                  onChange={(event) =>
-                    setReferenceProjectScope(event.target.value as "all" | "filtered")
-                  }
-                  helperText="Theo bộ lọc không phụ thuộc cuộn hoặc phân trang."
-                >
-                  <MenuItem value="filtered">Các dự án theo bộ lọc</MenuItem>
-                  <MenuItem value="all">Tất cả dự án trong năm</MenuItem>
-                </TextField>
-              </Box>
+                <MenuItem value="current">{translateUi("Tháng hiện tại")}</MenuItem>
+                <MenuItem value="previous">{translateUi("Tháng trước")}</MenuItem>
+                <MenuItem value="ytd">{translateUi("Từ đầu năm đến tháng hiện tại")}</MenuItem>
+              </TextField>
             ) : (
               <Box
                 sx={{
@@ -1617,20 +1771,20 @@ function SummaryFormulaEditor({
               >
                 <TextField
                   select
-                  label="Phạm vi tháng khi chèn trường"
+                  label={translateUi("Thời điểm tham chiếu")}
                   value={periodKind}
                   onChange={(event) => setPeriodKind(event.target.value as typeof periodKind)}
                 >
-                  <MenuItem value="current">Tháng hiện tại</MenuItem>
-                  <MenuItem value="range">Khoảng tháng</MenuItem>
-                  <MenuItem value="selected">Các tháng đã chọn</MenuItem>
-                  <MenuItem value="ytd">Từ đầu năm đến hiện tại</MenuItem>
+                  <MenuItem value="current">{translateUi("Tháng hiện tại")}</MenuItem>
+                  <MenuItem value="range">{translateUi("Khoảng tháng")}</MenuItem>
+                  <MenuItem value="selected">{translateUi("Các tháng đã chọn")}</MenuItem>
+                  <MenuItem value="ytd">{translateUi("Từ đầu năm đến hiện tại")}</MenuItem>
                 </TextField>
                 {periodKind === "range" && (
                   <>
                     <TextField
                       select
-                      label="Từ tháng"
+                      label={translateUi("Từ tháng")}
                       value={fromMonth}
                       onChange={(event) => setFromMonth(Number(event.target.value))}
                     >
@@ -1642,7 +1796,7 @@ function SummaryFormulaEditor({
                     </TextField>
                     <TextField
                       select
-                      label="Đến tháng"
+                      label={translateUi("Đến tháng")}
                       value={toMonth}
                       onChange={(event) => setToMonth(Number(event.target.value))}
                     >
@@ -1656,10 +1810,10 @@ function SummaryFormulaEditor({
                 )}
                 {periodKind === "selected" && (
                   <FormControl fullWidth sx={{ gridColumn: { md: "span 2" } }}>
-                    <InputLabel>Tháng được chọn</InputLabel>
+                    <InputLabel>{translateUi("Tháng được chọn")}</InputLabel>
                     <Select
                       multiple
-                      label="Tháng được chọn"
+                      label={translateUi("Tháng được chọn")}
                       value={selectedMonths}
                       onChange={(event) => setSelectedMonths(event.target.value as number[])}
                       renderValue={(items) =>
@@ -1683,7 +1837,7 @@ function SummaryFormulaEditor({
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setAdvancedOpen(false)}>Đóng</Button>
+          <Button onClick={() => setReferenceDialogOpen(false)}>Xong</Button>
         </DialogActions>
       </Dialog>
 
@@ -1693,28 +1847,21 @@ function SummaryFormulaEditor({
         fullWidth
         maxWidth="sm"
       >
-        <DialogTitle>Xóa công thức tổng hợp?</DialogTitle>
+        <DialogTitle>{translateUi("Xóa công thức tổng hợp?")}</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
-            <Typography>Bạn sắp xóa công thức đã lưu tại:</Typography>
+            <Typography>{translateUi("Bạn sắp xóa công thức đã lưu tại:")}</Typography>
             <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "action.hover" }}>
               <Typography sx={{ fontWeight: 700 }}>
                 {summaryLabel} → {targetField?.label ?? target.metricId} → {targetColumnLabel}
               </Typography>
             </Paper>
-            <Typography variant="body2" color="text.secondary">
-              Sau khi xóa, ô này sẽ chuyển thành “Chưa cấu hình” và không còn được tính trong vùng
-              tổng hợp. Thao tác này không xóa trường dữ liệu nguồn.
-            </Typography>
+            <Typography variant="body2" color="text.secondary">{translateUi("Sau khi xóa, ô này sẽ chuyển thành “Chưa cấu hình” và không còn được tính trong vùng tổng hợp. Thao tác này không xóa trường dữ liệu nguồn.")}</Typography>
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button color="inherit" onClick={() => setDeleteConfirmOpen(false)}>
-            Hủy
-          </Button>
-          <Button color="error" variant="contained" onClick={removeFormula}>
-            Xóa công thức
-          </Button>
+          <Button color="inherit" onClick={() => setDeleteConfirmOpen(false)}>{translateUi("Hủy")}</Button>
+          <Button color="error" variant="contained" onClick={removeFormula}>{translateUi("Xóa công thức")}</Button>
         </DialogActions>
       </Dialog>
     </>
@@ -1760,7 +1907,7 @@ function createTraceMatrix(trace: TraceEntry[], state: KkvState): TraceMatrixRow
       columnLabel: entry.columnId
         ? (state.monthlyColumns.find((column) => column.id === entry.columnId)?.label ??
           entry.columnId)
-        : "Thông tin dự án",
+        : translateUi("Thông tin dự án"),
       monthlyValues: new Map<number, unknown>(),
     };
     if (entry.month == null) row.commonValue = entry.value;
@@ -1776,17 +1923,16 @@ function scalarValue(result: CalculationResult | null) {
 
 function previewStatus(result: CalculationResult) {
   if (result.state === "Error") return formulaErrorLabel(result.errorCode);
-  if (result.state === "Null") return "Chưa có kết quả";
-  if (result.state === "ErrorFallback") return "Đang dùng giá trị thay thế";
-  return "Hợp lệ";
+  if (result.state === "Null") return translateUi("Chưa có kết quả");
+  if (result.state === "ErrorFallback") return translateUi("Đang dùng giá trị thay thế");
+  return translateUi("Hợp lệ");
 }
 
 function TraceValue({ row, value }: { row: TraceMatrixRow; value: unknown }) {
+  useI18n();
   if (value == null) {
     return (
-      <Typography variant="caption" color="text.secondary">
-        Chưa nhập
-      </Typography>
+      <Typography variant="caption" color="text.secondary">{translateUi("Chưa nhập")}</Typography>
     );
   }
   return <FieldValueDisplay field={row.field} value={value} />;
@@ -1803,6 +1949,7 @@ function SummaryFormulaPreview({
   targetField: KkvState["fieldDefinitions"][number];
   ast: FormulaAst;
 }) {
+  useI18n();
   const projects = useMemo(
     () => state.projects.filter((project) => project.year === state.selectedYear),
     [state.projects, state.selectedYear],
@@ -1817,13 +1964,24 @@ function SummaryFormulaPreview({
   const [contextMonth, setContextMonth] = useState(defaultMonth);
   const [showAllProjects, setShowAllProjects] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
-  const engine = useMemo(() => new FormulaEngine(state), [state]);
   const project = projects.find((item) => item.id === projectId) ?? projects[0];
   const usesDynamicMonth = formulaUsesDynamicMonth(ast, state);
   const projectScope = aggregateProjectScope(ast);
-  const preview = project
-    ? engine.evaluate(project.id, ast, state.selectedYear, contextMonth, target.columnId)
-    : null;
+  const previewProjects = showAllProjects ? projects : project ? [project] : [];
+  const backendPreview = useBackendPreview(
+    ast,
+    previewProjects.map((item) => ({
+      kind: target.targetKind === "column" ? "summaryColumn" : "summaryRow",
+      projectId: item.id,
+      fieldId: targetField.id,
+      summaryId: target.summaryId,
+      year: state.selectedYear,
+      month: contextMonth,
+      columnId: target.columnId,
+    })),
+  );
+  const preview =
+    backendPreview.results[previewProjects.findIndex((item) => item.id === project?.id)] ?? null;
   const traceRows = preview ? createTraceMatrix(preview.trace, state) : [];
   const traceValues = traceRows.flatMap((row) => [
     ...(row.commonValue === undefined ? [] : [row.commonValue]),
@@ -1835,13 +1993,19 @@ function SummaryFormulaPreview({
     state.monthlyColumns.find((item) => item.id === target.columnId)?.label ?? target.columnId;
   const summaryLabel =
     target.targetKind === "column"
-      ? (summaryColumn?.label ?? "Cột tổng hợp")
-      : (summaryRow?.label ?? "Dòng tổng hợp");
+      ? (summaryColumn?.label ?? translateUi("Cột tổng hợp"))
+      : (summaryRow?.label ?? translateUi("Dòng tổng hợp"));
   const projectResults = showAllProjects
-    ? projects.map((item) => ({
-        project: item,
-        result: engine.evaluate(item.id, ast, state.selectedYear, contextMonth, target.columnId),
-      }))
+    ? projects.flatMap((item, index) =>
+        backendPreview.results[index]
+          ? [
+              {
+                project: item,
+                result: backendPreview.results[index],
+              },
+            ]
+          : [],
+      )
     : [];
 
   const compactResult =
@@ -1868,7 +2032,7 @@ function SummaryFormulaPreview({
           sx={{ gap: 1, alignItems: { sm: "center" }, justifyContent: "space-between" }}
         >
           <Stack direction="row" sx={{ gap: 1, alignItems: "center", flexWrap: "wrap" }}>
-            <Typography variant="subtitle2">Kết quả xem thử</Typography>
+            <Typography variant="subtitle2">{translateUi("Kết quả xem thử")}</Typography>
             {compactResult}
             <Chip
               size="small"
@@ -1879,28 +2043,53 @@ function SummaryFormulaPreview({
                     ? "success"
                     : "warning"
               }
-              label={preview ? previewStatus(preview) : "Chưa có dữ liệu"}
+              label={
+                backendPreview.error ||
+                (backendPreview.loading
+                  ? translateUi("Đang tính trên máy chủ…")
+                  : preview
+                    ? previewStatus(preview)
+                    : translateUi("Chưa có dữ liệu"))
+              }
             />
           </Stack>
-          <Button size="small" variant="outlined" onClick={() => setShowDetails(true)}>
-            Xem chi tiết
-          </Button>
+          <Button size="small" variant="outlined" onClick={() => setShowDetails(true)}>{translateUi("Xem chi tiết")}</Button>
         </Stack>
       </Paper>
 
       <Dialog open={showDetails} onClose={() => setShowDetails(false)} fullWidth maxWidth="lg">
         <DialogTitle>
-          <Typography variant="h6">Chi tiết kết quả xem thử</Typography>
+          <Typography variant="h6">{translateUi("Chi tiết kết quả xem thử")}</Typography>
           <Typography variant="body2" color="text.secondary">
             {summaryLabel} → {targetField.label} → {columnLabel}
           </Typography>
         </DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
+            {showDetails && project && (target.targetKind === "row" || usesDynamicMonth) && (
+              <MonthlyFormulaPreview
+                ast={ast}
+                context={{
+                  kind: target.targetKind === "row" ? "summaryRow" : "summaryColumn",
+                  projectId: project.id,
+                  fieldId: targetField.id,
+                  summaryId: target.summaryId,
+                  year: state.selectedYear,
+                  columnId: target.columnId,
+                }}
+                months={
+                  target.targetKind === "row"
+                    ? state.periods.map((item) => item.month)
+                    : (summaryColumn?.months ?? [])
+                }
+                month={contextMonth}
+                field={targetField}
+                onMonth={setContextMonth}
+              />
+            )}
             <Box>
-              <Typography variant="h6">Kiểm tra với dữ liệu thật</Typography>
-              <Typography variant="body2" color="text.secondary">
-                Vị trí nhận kết quả: {summaryLabel} → {targetField.label} → {columnLabel}
+              <Typography variant="h6">{translateUi("Kiểm tra với dữ liệu thật")}</Typography>
+              <Typography variant="body2" color="text.secondary">{translateUi("Vị trí nhận kết quả:")} {summaryLabel} → {targetField.label} → {columnLabel}
               </Typography>
             </Box>
 
@@ -1915,31 +2104,31 @@ function SummaryFormulaPreview({
                 <TextField
                   select
                   size="small"
-                  label="Dự án kiểm tra"
+                  label={translateUi("Dự án kiểm tra")}
                   value={project?.id ?? ""}
                   onChange={(event) => setProjectId(event.target.value)}
                 >
                   {projects.map((item) => (
                     <MenuItem key={item.id} value={item.id}>
-                      {item.code} · {item.name}
+                      {item.name}
                     </MenuItem>
                   ))}
                 </TextField>
               ) : (
                 <Alert severity="info">
                   {projectScope === "filtered"
-                    ? "Ở bảng tổng hợp, công thức chỉ dùng các dự án theo bộ lọc. Trang cấu hình chưa áp dụng bộ lọc nên phần xem trước dùng toàn bộ dự án trong năm."
-                    : "Công thức này tổng hợp dữ liệu của tất cả dự án trong năm."}
+                    ? translateUi("Ở bảng tổng hợp, công thức chỉ dùng các dự án theo bộ lọc. Trang cấu hình chưa áp dụng bộ lọc nên phần xem trước dùng toàn bộ dự án trong năm.")
+                    : translateUi("Công thức này tổng hợp dữ liệu của tất cả dự án trong năm.")}
                 </Alert>
               )}
               {usesDynamicMonth && (
                 <TextField
                   select
                   size="small"
-                  label="Tháng ngữ cảnh"
+                  label={translateUi("Tháng ngữ cảnh")}
                   value={contextMonth}
                   onChange={(event) => setContextMonth(Number(event.target.value))}
-                  helperText="Dùng cho Tháng hiện tại, Tháng trước hoặc Từ đầu năm đến tháng này."
+                  helperText={translateUi("Dùng cho Tháng hiện tại, Tháng trước hoặc Từ đầu năm đến tháng này.")}
                 >
                   {state.periods.map((item) => (
                     <MenuItem key={item.month} value={item.month}>
@@ -1951,16 +2140,10 @@ function SummaryFormulaPreview({
             </Box>
 
             <Box sx={{ p: 1.5, bgcolor: "action.hover", borderRadius: 1 }}>
-              <Typography variant="caption" color="text.secondary">
-                Công thức đang kiểm tra
-              </Typography>
-              <Typography variant="body2">
-                {summaryBusinessExpression(ast, state, target.targetKind)}
-              </Typography>
+              <Typography variant="caption" color="text.secondary">{translateUi("Công thức đang kiểm tra")}</Typography>
+              <Typography variant="body2">{summaryBusinessExpression(ast, state)}</Typography>
               <Stack direction="row" sx={{ alignItems: "center", gap: 1, mt: 1 }}>
-                <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                  Kết quả:
-                </Typography>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>{translateUi("Kết quả:")}</Typography>
                 {preview?.state === "Error" ? (
                   <Typography color="error">{formulaErrorLabel(preview.errorCode)}</Typography>
                 ) : (
@@ -1971,28 +2154,30 @@ function SummaryFormulaPreview({
 
             <Stack direction="row" sx={{ gap: 1, flexWrap: "wrap" }}>
               {preview?.state !== "Error" && (
-                <Chip size="small" color="success" label="Công thức hợp lệ" />
+                <Chip size="small" color="success" label={translateUi("Công thức hợp lệ")} />
               )}
               <Chip
                 size="small"
                 color={missingCount ? "warning" : "default"}
-                label={`${missingCount} giá trị chưa nhập`}
+                label={translateUi(`${missingCount} giá trị chưa nhập được dùng như 0`)}
               />
-              <Chip size="small" label={`${zeroCount} giá trị bằng 0`} />
+              <Chip size="small" label={translateUi(`${zeroCount} giá trị bằng 0`)} />
             </Stack>
+
+            {missingCount > 0 && (
+              <Alert severity="warning">{translateUi("Công thức vẫn được tính và đang dùng")} {missingCount} {translateUi("giá trị chưa nhập như số 0.")}</Alert>
+            )}
 
             {target.targetKind === "column" && traceRows.length > 0 && (
               <Box>
-                <Typography variant="subtitle2" gutterBottom>
-                  Dữ liệu thực tế tham gia phép tính
-                </Typography>
+                <Typography variant="subtitle2" gutterBottom>{translateUi("Dữ liệu thực tế tham gia phép tính")}</Typography>
                 <TableContainer sx={{ border: 1, borderColor: "divider", borderRadius: 1 }}>
                   <Table size="small" sx={{ minWidth: 1050 }}>
                     <TableHead>
                       <TableRow>
-                        <TableCell sx={{ minWidth: 190 }}>Trường dữ liệu</TableCell>
-                        <TableCell sx={{ minWidth: 110 }}>Cột</TableCell>
-                        <TableCell align="right">Giá trị chung</TableCell>
+                        <TableCell sx={{ minWidth: 190 }}>{translateUi("Trường dữ liệu")}</TableCell>
+                        <TableCell sx={{ minWidth: 110 }}>{translateUi("Cột")}</TableCell>
+                        <TableCell align="right">{translateUi("Giá trị chung")}</TableCell>
                         {state.periods.map((item) => (
                           <TableCell key={item.month} align="right" sx={{ minWidth: 76 }}>
                             T{item.month}
@@ -2032,7 +2217,7 @@ function SummaryFormulaPreview({
             {target.targetKind === "column" && (
               <Box>
                 <Button size="small" onClick={() => setShowAllProjects((value) => !value)}>
-                  {showAllProjects ? "Ẩn kết quả các dự án" : "Kiểm tra tất cả dự án"}
+                  {showAllProjects ? translateUi("Ẩn kết quả các dự án") : translateUi("Kiểm tra tất cả dự án")}
                 </Button>
                 {showAllProjects && (
                   <TableContainer
@@ -2041,17 +2226,15 @@ function SummaryFormulaPreview({
                     <Table size="small">
                       <TableHead>
                         <TableRow>
-                          <TableCell>Dự án</TableCell>
-                          <TableCell align="right">Kết quả</TableCell>
-                          <TableCell>Trạng thái</TableCell>
+                          <TableCell>{translateUi("Dự án")}</TableCell>
+                          <TableCell align="right">{translateUi("Kết quả")}</TableCell>
+                          <TableCell>{translateUi("Trạng thái")}</TableCell>
                         </TableRow>
                       </TableHead>
                       <TableBody>
                         {projectResults.map(({ project: item, result }) => (
                           <TableRow key={item.id}>
-                            <TableCell>
-                              {item.code} · {item.name}
-                            </TableCell>
+                            <TableCell>{item.name}</TableCell>
                             <TableCell align="right">
                               <FieldValueDisplay field={targetField} value={scalarValue(result)} />
                             </TableCell>
@@ -2074,7 +2257,7 @@ function SummaryFormulaPreview({
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setShowDetails(false)}>Đóng</Button>
+          <Button onClick={() => setShowDetails(false)}>{translateUi("Đóng")}</Button>
         </DialogActions>
       </Dialog>
     </>

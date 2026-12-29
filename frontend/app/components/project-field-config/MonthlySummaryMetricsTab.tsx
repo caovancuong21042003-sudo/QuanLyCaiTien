@@ -8,11 +8,13 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   IconButton,
   MenuItem,
   Stack,
   Switch,
   TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import AddRounded from "@mui/icons-material/AddRounded";
@@ -23,17 +25,30 @@ import { createClientId } from "../../utils/id";
 import { createTechnicalCode } from "../../utils/technical-code";
 import { displayModesForField, semanticTypes } from "../../domain/field-behavior";
 import { displayModeLabel, semanticTypeLabel } from "../../domain/field-labels";
-import { monthlyFieldForSummaryMetric } from "../../domain/metadata";
+import type { FormulaAst } from "../../formula/ast";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 type UpdateState = (updater: (state: KkvState) => KkvState) => void;
+
+function referencesMetric(ast: FormulaAst, metricId: string): boolean {
+  if (ast.kind === "metricReference" || ast.kind === "summaryReference")
+    return ast.metricId === metricId;
+  if (ast.kind === "binary")
+    return referencesMetric(ast.left, metricId) || referencesMetric(ast.right, metricId);
+  return ast.kind === "function" && ast.args.some((arg) => referencesMetric(arg, metricId));
+}
 
 export function MonthlySummaryMetricsTab({
   state,
   updateState,
+  projectCounts,
 }: {
   state: KkvState;
   updateState: UpdateState;
+  projectCounts?: Readonly<Record<string, number>>;
 }) {
+  useI18n();
   const [draft, setDraft] = useState<MonthlySummaryMetricDefinition | null>(null);
   const [error, setError] = useState("");
 
@@ -50,7 +65,7 @@ export function MonthlySummaryMetricsTab({
 
   const save = () => {
     if (!draft?.label.trim()) {
-      setError("Tên chỉ tiêu không được để trống.");
+      setError(translateUi("Tên chỉ tiêu không được để trống."));
       return;
     }
     const saved = {
@@ -79,16 +94,22 @@ export function MonthlySummaryMetricsTab({
   };
 
   const remove = (metric: MonthlySummaryMetricDefinition) => {
-    const mapped = state.projectMonthlyFieldConfigs.some(
-      (config) => config.summaryMetricId === metric.id,
-    );
+    const mapped =
+      Boolean(projectCounts?.[metric.id]) ||
+      state.projectMonthlyFieldConfigs.some((config) => config.summaryMetricId === metric.id);
     const inherited = state.projectFieldTemplates.some((template) =>
       template.fields.some((field) => field.summaryMetricId === metric.id),
     );
-    const hasFormula = state.summaryFormulas.some((formula) => formula.metricId === metric.id);
-    if (mapped || inherited || hasFormula) {
+    const hasFormula = state.summaryFormulas.some(
+      (formula) =>
+        formula.metricId === metric.id || referencesMetric(formula.formula.ast, metric.id),
+    );
+    const usedByChart = (state.chartDefinitions ?? []).some((chart) =>
+      chart.series.some((series) => series.metricId === metric.id),
+    );
+    if (mapped || inherited || hasFormula || usedByChart) {
       setError(
-        `Không thể xóa “${metric.label}” vì đang được ánh xạ hoặc có công thức tổng hợp. Hãy gỡ liên kết trước.`,
+        translateUi(`Không thể xóa “${metric.label}” vì đang được ánh xạ, dùng trong công thức tổng hợp hoặc biểu đồ. Hãy gỡ liên kết trước.`),
       );
       return;
     }
@@ -104,10 +125,8 @@ export function MonthlySummaryMetricsTab({
         direction={{ xs: "column", sm: "row" }}
         sx={{ justifyContent: "space-between", gap: 1 }}
       >
-        <Typography variant="h5">Chỉ tiêu bảng tổng hợp</Typography>
-        <Button variant="contained" startIcon={<AddRounded />} onClick={openNew}>
-          Thêm chỉ tiêu
-        </Button>
+        <Typography variant="h5">{translateUi("Chỉ tiêu bảng tổng hợp")}</Typography>
+        <Button variant="contained" startIcon={<AddRounded />} onClick={openNew}>{translateUi("Thêm chỉ tiêu")}</Button>
       </Stack>
       {error && (
         <Alert severity="warning" onClose={() => setError("")}>
@@ -118,11 +137,7 @@ export function MonthlySummaryMetricsTab({
         {[...state.monthlySummaryMetrics]
           .sort((first, second) => first.sortOrder - second.sortOrder)
           .map((metric) => {
-            const projectCount = new Set(
-              state.projects.flatMap((project) =>
-                monthlyFieldForSummaryMetric(state, project.id, metric.id) ? [project.id] : [],
-              ),
-            ).size;
+            const projectCount = projectCounts ? (projectCounts[metric.id] ?? 0) : undefined;
             return (
               <Card key={metric.id} variant="outlined">
                 <CardContent sx={{ py: 1.5, "&:last-child": { pb: 1.5 } }}>
@@ -130,31 +145,39 @@ export function MonthlySummaryMetricsTab({
                     <Stack sx={{ minWidth: 0, flex: 1 }}>
                       <Typography sx={{ fontWeight: 750 }}>{metric.label}</Typography>
                       <Typography variant="body2" color="text.secondary">
-                        {projectCount} dự án đang ánh xạ · {semanticTypeLabel(metric.semanticType)}{" "}
-                        · {displayModeLabel(metric.displayMode)}
+                        {projectCount == null
+                          ? translateUi("Chưa có số dự án ánh xạ")
+                          : translateUi(`${projectCount} dự án đang ánh xạ`)}{" "}
+                        · {semanticTypeLabel(metric.semanticType)} ·{" "}
+                        {displayModeLabel(metric.displayMode)}
                       </Typography>
                     </Stack>
-                    <Switch
-                      checked={metric.enabled}
-                      onChange={(event) =>
-                        updateState((current) => ({
-                          ...current,
-                          monthlySummaryMetrics: current.monthlySummaryMetrics.map((item) =>
-                            item.id === metric.id
-                              ? { ...item, enabled: event.target.checked }
-                              : item,
-                          ),
-                        }))
-                      }
-                    />
+                    <Tooltip title={translateUi("Ánh xạ, công thức và biểu đồ đã lưu vẫn dùng chỉ tiêu này.")}>
+                      <FormControlLabel
+                        label={translateUi("Cho phép chọn mới")}
+                        control={
+                          <Switch
+                            checked={metric.enabled}
+                            onChange={(_, enabled) => {
+                              updateState((current) => ({
+                                ...current,
+                                monthlySummaryMetrics: current.monthlySummaryMetrics.map((item) =>
+                                  item.id === metric.id ? { ...item, enabled } : item,
+                                ),
+                              }));
+                            }}
+                          />
+                        }
+                      />
+                    </Tooltip>
                     <IconButton
-                      aria-label="Sửa chỉ tiêu"
+                      aria-label={translateUi("Sửa chỉ tiêu")}
                       onClick={() => setDraft(structuredClone(metric))}
                     >
                       <EditOutlined />
                     </IconButton>
                     <IconButton
-                      aria-label="Xóa chỉ tiêu"
+                      aria-label={translateUi("Xóa chỉ tiêu")}
                       color="error"
                       onClick={() => remove(metric)}
                     >
@@ -167,20 +190,33 @@ export function MonthlySummaryMetricsTab({
           })}
       </Stack>
 
-      <Dialog open={Boolean(draft)} onClose={() => setDraft(null)} fullWidth maxWidth="sm">
-        <DialogTitle>{draft?.id ? "Sửa chỉ tiêu tổng hợp" : "Thêm chỉ tiêu tổng hợp"}</DialogTitle>
+      <Dialog
+        open={Boolean(draft)}
+        onClose={() => {
+          setDraft(null);
+          setError("");
+        }}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>{draft?.id ? translateUi("Sửa chỉ tiêu tổng hợp") : translateUi("Thêm chỉ tiêu tổng hợp")}</DialogTitle>
         {draft && (
           <DialogContent>
             <Stack spacing={1.5} sx={{ pt: 1 }}>
+              {error && (
+                <Alert severity="warning" onClose={() => setError("")}>
+                  {error}
+                </Alert>
+              )}
               <TextField
                 autoFocus
-                label="Tên hiển thị"
+                label={translateUi("Tên hiển thị")}
                 value={draft.label}
                 onChange={(event) => setDraft({ ...draft, label: event.target.value })}
               />
               <TextField
                 select
-                label="Kiểu dữ liệu"
+                label={translateUi("Kiểu dữ liệu")}
                 value={draft.semanticType}
                 onChange={(event) => {
                   const semanticType = event.target
@@ -200,7 +236,7 @@ export function MonthlySummaryMetricsTab({
               </TextField>
               <TextField
                 select
-                label="Cách hiển thị"
+                label={translateUi("Cách hiển thị")}
                 value={draft.displayMode}
                 onChange={(event) =>
                   setDraft({
@@ -219,20 +255,20 @@ export function MonthlySummaryMetricsTab({
               <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
                 <TextField
                   fullWidth
-                  label="Tiền tố"
+                  label={translateUi("Tiền tố")}
                   value={draft.prefix ?? ""}
                   onChange={(event) => setDraft({ ...draft, prefix: event.target.value })}
                 />
                 <TextField
                   fullWidth
-                  label="Hậu tố"
+                  label={translateUi("Hậu tố")}
                   value={draft.suffix ?? ""}
                   onChange={(event) => setDraft({ ...draft, suffix: event.target.value })}
                 />
               </Stack>
               <TextField
                 type="number"
-                label="Số chữ số thập phân"
+                label={translateUi("Số chữ số thập phân")}
                 value={draft.displayPrecision ?? 0}
                 onChange={(event) =>
                   setDraft({
@@ -245,10 +281,8 @@ export function MonthlySummaryMetricsTab({
           </DialogContent>
         )}
         <DialogActions>
-          <Button onClick={() => setDraft(null)}>Hủy</Button>
-          <Button variant="contained" onClick={save}>
-            Lưu
-          </Button>
+          <Button onClick={() => setDraft(null)}>{translateUi("Hủy")}</Button>
+          <Button variant="contained" onClick={save}>{translateUi("Lưu")}</Button>
         </DialogActions>
       </Dialog>
     </Stack>

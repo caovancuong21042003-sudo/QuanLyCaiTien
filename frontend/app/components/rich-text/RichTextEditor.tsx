@@ -12,6 +12,8 @@ import UndoRounded from "@mui/icons-material/UndoRounded";
 import RedoRounded from "@mui/icons-material/RedoRounded";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 export function RichTextEditor({
   value,
@@ -22,6 +24,7 @@ export function RichTextEditor({
   onChange: (value: Record<string, unknown>) => void;
   readOnly?: boolean;
 }) {
+  useI18n();
   const onChangeRef = useRef(onChange);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingRef = useRef<Record<string, unknown> | null>(null);
@@ -118,7 +121,7 @@ export function RichTextEditor({
             H3
           </Button>
           <Divider orientation="vertical" flexItem />
-          <Tooltip title="In đậm">
+          <Tooltip title={translateUi("In đậm")}>
             <IconButton
               size="small"
               color={editor.isActive("bold") ? "primary" : "default"}
@@ -127,7 +130,7 @@ export function RichTextEditor({
               <FormatBoldRounded fontSize="small" />
             </IconButton>
           </Tooltip>
-          <Tooltip title="In nghiêng">
+          <Tooltip title={translateUi("In nghiêng")}>
             <IconButton
               size="small"
               color={editor.isActive("italic") ? "primary" : "default"}
@@ -136,7 +139,7 @@ export function RichTextEditor({
               <FormatItalicRounded fontSize="small" />
             </IconButton>
           </Tooltip>
-          <Tooltip title="Gạch ngang">
+          <Tooltip title={translateUi("Gạch ngang")}>
             <IconButton
               size="small"
               color={editor.isActive("strike") ? "primary" : "default"}
@@ -146,7 +149,7 @@ export function RichTextEditor({
             </IconButton>
           </Tooltip>
           <Divider orientation="vertical" flexItem />
-          <Tooltip title="Danh sách dấu chấm">
+          <Tooltip title={translateUi("Danh sách dấu chấm")}>
             <IconButton
               size="small"
               color={editor.isActive("bulletList") ? "primary" : "default"}
@@ -155,7 +158,7 @@ export function RichTextEditor({
               <FormatListBulletedRounded fontSize="small" />
             </IconButton>
           </Tooltip>
-          <Tooltip title="Danh sách đánh số">
+          <Tooltip title={translateUi("Danh sách đánh số")}>
             <IconButton
               size="small"
               color={editor.isActive("orderedList") ? "primary" : "default"}
@@ -164,7 +167,7 @@ export function RichTextEditor({
               <FormatListNumberedRounded fontSize="small" />
             </IconButton>
           </Tooltip>
-          <Tooltip title="Trích dẫn">
+          <Tooltip title={translateUi("Trích dẫn")}>
             <IconButton
               size="small"
               color={editor.isActive("blockquote") ? "primary" : "default"}
@@ -173,7 +176,7 @@ export function RichTextEditor({
               <FormatQuoteRounded fontSize="small" />
             </IconButton>
           </Tooltip>
-          <Tooltip title="Đường phân cách">
+          <Tooltip title={translateUi("Đường phân cách")}>
             <IconButton
               size="small"
               onClick={() => editor.chain().focus().setHorizontalRule().run()}
@@ -182,7 +185,7 @@ export function RichTextEditor({
             </IconButton>
           </Tooltip>
           <Divider orientation="vertical" flexItem />
-          <Tooltip title="Xóa định dạng">
+          <Tooltip title={translateUi("Xóa định dạng")}>
             <IconButton
               size="small"
               onClick={() => editor.chain().focus().unsetAllMarks().clearNodes().run()}
@@ -190,7 +193,7 @@ export function RichTextEditor({
               <FormatClearRounded fontSize="small" />
             </IconButton>
           </Tooltip>
-          <Tooltip title="Hoàn tác">
+          <Tooltip title={translateUi("Hoàn tác")}>
             <span>
               <IconButton
                 size="small"
@@ -201,7 +204,7 @@ export function RichTextEditor({
               </IconButton>
             </span>
           </Tooltip>
-          <Tooltip title="Làm lại">
+          <Tooltip title={translateUi("Làm lại")}>
             <span>
               <IconButton
                 size="small"

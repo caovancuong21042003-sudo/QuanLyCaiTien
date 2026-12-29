@@ -4,6 +4,7 @@ import FullscreenRounded from "@mui/icons-material/FullscreenRounded";
 import FullscreenExitRounded from "@mui/icons-material/FullscreenExitRounded";
 import PanToolAltRounded from "@mui/icons-material/PanToolAltRounded";
 import VerticalAlignTopRounded from "@mui/icons-material/VerticalAlignTopRounded";
+import { useI18n } from "../../i18n/i18n-context";
 
 interface TableWorkspaceProps {
   title: string;
@@ -11,6 +12,9 @@ interface TableWorkspaceProps {
   actions?: ReactNode;
   children: ReactNode;
   height?: number | string;
+  panMode?: { active: boolean; onToggle: () => void };
+  panCellSelector?: string;
+  onPanStart?: () => void;
 }
 
 interface DragState {
@@ -19,6 +23,8 @@ interface DragState {
   y: number;
   scrollLeft: number;
   scrollTop: number;
+  pending: boolean;
+  previousFocus: Element | null;
 }
 
 export function TableWorkspace({
@@ -27,9 +33,14 @@ export function TableWorkspace({
   actions,
   children,
   height = 560,
+  panMode,
+  panCellSelector,
+  onPanStart,
 }: TableWorkspaceProps) {
+  const { tx } = useI18n();
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const suppressClick = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
 
@@ -38,7 +49,11 @@ export function TableWorkspace({
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFullScreen(false);
+      if (
+        event.key === "Escape" &&
+        !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')
+      )
+        setFullScreen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => {
@@ -52,33 +67,66 @@ export function TableWorkspace({
     target instanceof Element &&
     Boolean(
       target.closest(
-        "button, input, textarea, select, a, [role='button'], [contenteditable='true']",
+        "button, input, textarea, select, a, [role='button'], [role='combobox'], [contenteditable='true']",
       ),
     );
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (
-      event.pointerType !== "mouse" ||
-      event.button !== 0 ||
-      isInteractive(event.target) ||
-      !viewportRef.current
-    )
-      return;
+    if (event.pointerType !== "mouse" || event.button !== 0 || !viewportRef.current) return;
+    const interactive = isInteractive(event.target);
+    const activeEditableInput =
+      event.target instanceof HTMLElement &&
+      event.target === document.activeElement &&
+      Boolean(event.target.closest("input, textarea"));
+    const pending = Boolean(
+      panCellSelector &&
+      !panMode?.active &&
+      !event.shiftKey &&
+      !activeEditableInput &&
+      event.target instanceof Element &&
+      event.target.closest(panCellSelector) &&
+      (!interactive ||
+        (event.target.closest("input, textarea") && !event.target.closest("[role='combobox']"))),
+    );
+    if (interactive && !pending) return;
     dragRef.current = {
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       scrollLeft: viewportRef.current.scrollLeft,
       scrollTop: viewportRef.current.scrollTop,
+      pending,
+      previousFocus: document.activeElement,
     };
+    if (!interactive) event.preventDefault();
+    if (!pending) startDragging(event);
+  };
+  const startDragging = (event: PointerEvent<HTMLDivElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
+    onPanStart?.();
     setDragging(true);
-    event.preventDefault();
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId || !viewportRef.current) return;
-    viewportRef.current.scrollLeft = drag.scrollLeft - (event.clientX - drag.x);
-    viewportRef.current.scrollTop = drag.scrollTop - (event.clientY - drag.y);
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (drag.pending) {
+      if (Math.abs(dx) < 6 || Math.abs(dx) <= Math.abs(dy)) return;
+      drag.pending = false;
+      suppressClick.current = true;
+      const focused = document.activeElement;
+      if (
+        focused instanceof HTMLElement &&
+        focused !== drag.previousFocus &&
+        viewportRef.current.contains(focused)
+      ) {
+        focused.blur();
+      }
+      startDragging(event);
+    }
+    event.preventDefault();
+    viewportRef.current.scrollLeft = drag.scrollLeft - dx;
+    viewportRef.current.scrollTop = drag.scrollTop - dy;
   };
   const stopDragging = (event: PointerEvent<HTMLDivElement>) => {
     if (dragRef.current?.pointerId === event.pointerId) {
@@ -97,7 +145,7 @@ export function TableWorkspace({
           ? {
               position: "fixed",
               inset: 0,
-              zIndex: (theme) => theme.zIndex.modal + 1,
+              zIndex: (theme) => theme.zIndex.drawer - 1,
               borderRadius: 0,
               display: "flex",
               flexDirection: "column",
@@ -129,14 +177,27 @@ export function TableWorkspace({
           )}
         </Box>
         {actions}
-        <Tooltip title="Giữ chuột và kéo để cuộn bảng">
-          <PanToolAltRounded
-            color="action"
-            fontSize="small"
-            sx={{ display: { xs: "none", sm: "block" } }}
-          />
+        <Tooltip title={tx(panMode?.active ? "Quay lại chọn ô" : "Giữ chuột và kéo để cuộn bảng")}>
+          {panMode ? (
+            <IconButton
+              size="small"
+              color={panMode.active ? "primary" : "default"}
+              aria-label={tx("Kéo để cuộn bảng")}
+              aria-pressed={panMode.active}
+              onClick={panMode.onToggle}
+              sx={panMode.active ? { bgcolor: "action.selected" } : undefined}
+            >
+              <PanToolAltRounded fontSize="small" />
+            </IconButton>
+          ) : (
+            <PanToolAltRounded
+              color="action"
+              fontSize="small"
+              sx={{ display: { xs: "none", sm: "block" } }}
+            />
+          )}
         </Tooltip>
-        <Tooltip title="Về góc trên bên trái">
+        <Tooltip title={tx("Về góc trên bên trái")}>
           <IconButton
             size="small"
             onClick={() => viewportRef.current?.scrollTo({ left: 0, top: 0, behavior: "smooth" })}
@@ -144,7 +205,9 @@ export function TableWorkspace({
             <VerticalAlignTopRounded />
           </IconButton>
         </Tooltip>
-        <Tooltip title={fullScreen ? "Thoát toàn màn hình (Esc)" : "Chỉ xem bảng toàn màn hình"}>
+        <Tooltip
+          title={tx(fullScreen ? "Thoát toàn màn hình (Esc)" : "Chỉ xem bảng toàn màn hình")}
+        >
           <IconButton color="primary" onClick={() => setFullScreen((value) => !value)}>
             {fullScreen ? <FullscreenExitRounded /> : <FullscreenRounded />}
           </IconButton>
@@ -155,10 +218,23 @@ export function TableWorkspace({
         role="region"
         aria-label={title}
         tabIndex={0}
+        onPointerDownCapture={() => {
+          suppressClick.current = false;
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={stopDragging}
         onPointerCancel={stopDragging}
+        onLostPointerCapture={stopDragging}
+        onPointerLeave={(event) => {
+          if (dragRef.current?.pending) stopDragging(event);
+        }}
+        onClickCapture={(event) => {
+          if (!suppressClick.current || event.detail === 0) return;
+          suppressClick.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
         sx={{
           height: fullScreen ? "calc(100dvh - 53px)" : height,
           overflow: "auto",

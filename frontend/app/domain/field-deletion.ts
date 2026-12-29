@@ -1,5 +1,6 @@
 import { referencesInAst } from "../formula/ast-utils";
 import type { KkvState } from "./types";
+import { translateUi } from "../i18n/ui-translate";
 
 /**
  * Liệt kê các công thức khác còn phụ thuộc vào một field trước khi xóa mềm.
@@ -25,11 +26,17 @@ export function dependentFormulaLabels(
     }
   });
 
+  const isActiveField = (targetFieldId: string) => {
+    const field = state.fieldDefinitions.find((item) => item.id === targetFieldId);
+    return !field?.deletedAt;
+  };
+
   state.projectFormulaOverrides
     .filter(
       (override) =>
         override.projectId === projectId &&
         override.fieldId !== fieldId &&
+        isActiveField(override.fieldId) &&
         usesField(override.formula.ast),
     )
     .forEach((override) => labels.push(fieldLabel(override.fieldId)));
@@ -39,6 +46,7 @@ export function dependentFormulaLabels(
       (override) =>
         (!override.projectId || override.projectId === projectId) &&
         override.fieldId !== fieldId &&
+        isActiveField(override.fieldId) &&
         usesField(override.formula.ast),
     )
     .forEach((override) => labels.push(fieldLabel(override.fieldId)));
@@ -48,11 +56,11 @@ export function dependentFormulaLabels(
     .filter((template) => template.id === projectTemplateId)
     .flatMap((template) => template.formulas ?? [])
     .filter((item) => item.fieldId !== fieldId && usesField(item.formula.ast))
-    .forEach((item) => labels.push(`${fieldLabel(item.fieldId)} (công thức mẫu)`));
+    .forEach((item) => labels.push(translateUi(`${fieldLabel(item.fieldId)} (công thức mẫu)`)));
 
   state.summaryFormulas
     .filter((item) => usesField(item.formula.ast))
-    .forEach((item) => labels.push(`Công thức tổng hợp ${item.summaryId}`));
+    .forEach((item) => labels.push(translateUi(`Công thức tổng hợp ${item.summaryId}`)));
 
   return [...new Set(labels)];
 }

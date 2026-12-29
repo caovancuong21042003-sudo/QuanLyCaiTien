@@ -1,5 +1,5 @@
 import type { FormulaAst, PeriodSelector } from "./ast";
-import { tokenize, type Token } from "./tokenizer";
+import { tokenize } from "./tokenizer";
 
 const precedence: Record<string, number> = {
   OR: 1,
@@ -25,14 +25,29 @@ function parsePeriod(value?: string): PeriodSelector | undefined {
   if (value === "previous") return { kind: "previous" };
   if (value === "next") return { kind: "next" };
   if (value === "even" || value === "odd" || value === "ytd") return { kind: value };
-  if (value.startsWith("offset:")) return { kind: "offset", amount: Number(value.split(":")[1]) };
-  if (value.startsWith("month:")) return { kind: "specific", month: Number(value.split(":")[1]) };
+  if (value.startsWith("offset:")) {
+    const amount = Number(value.split(":")[1]);
+    if (!Number.isInteger(amount)) throw new Error("InvalidFormula");
+    return { kind: "offset", amount };
+  }
+  if (value.startsWith("month:")) {
+    const month = Number(value.split(":")[1]);
+    if (!Number.isInteger(month) || month < 1 || month > 12) throw new Error("InvalidFormula");
+    return { kind: "specific", month };
+  }
   if (value.startsWith("range:")) {
     const [from, to] = value.slice(6).split("-").map(Number);
+    if (!Number.isInteger(from) || !Number.isInteger(to)) throw new Error("InvalidFormula");
     return { kind: "range", from, to };
   }
-  if (value.startsWith("selected:"))
-    return { kind: "selected", months: value.slice(9).split(",").map(Number) };
+  if (value.startsWith("selected:")) {
+    const raw = value.slice(9).trim();
+    if (!raw) throw new Error("InvalidFormula");
+    const months = raw.split(",").map(Number);
+    if (!months.length || months.some((m) => !Number.isInteger(m) || m < 1 || m > 12))
+      throw new Error("InvalidFormula");
+    return { kind: "selected", months };
+  }
   throw new Error("InvalidFormula");
 }
 
@@ -64,7 +79,13 @@ export function parseFormula(source: string): FormulaAst {
           summaryId: parts[1],
           metricId: parts[2],
           columnId: parts[3],
-          projectScope: parts[4] === "all" || parts[4] === "filtered" ? parts[4] : undefined,
+          period: parts[4] === "all" || parts[4] === "filtered" ? undefined : parsePeriod(parts[4]),
+          projectScope:
+            parts[4] === "all" || parts[4] === "filtered"
+              ? parts[4]
+              : parts[5] === "all" || parts[5] === "filtered"
+                ? parts[5]
+                : undefined,
         };
       }
       if (token.value.startsWith("metric:")) {

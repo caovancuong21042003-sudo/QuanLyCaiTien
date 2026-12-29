@@ -8,6 +8,9 @@ import {
 } from "../domain/metadata";
 import { canonicalFunctionName } from "./function-catalog";
 import { summaryMetricAsField } from "../domain/metadata";
+import { formatMonthSelectionSummary } from "../utils/month-range";
+import { resolvePeriod } from "./period-resolver";
+import { translateUi } from "../i18n/ui-translate";
 
 export interface DisplayToken {
   raw: string;
@@ -31,9 +34,6 @@ const operatorPrecedence: Record<BinaryOperator, number> = {
   "^": 6,
 };
 
-const projectScopeLabel = (scope: "current" | "all" | "filtered" | undefined) =>
-  scope === "filtered" ? "Các dự án theo bộ lọc" : scope === "all" ? "Tất cả dự án" : undefined;
-
 export function periodToSyntax(period?: PeriodSelector): string {
   if (!period || period.kind === "current") return "current";
   if (
@@ -50,18 +50,37 @@ export function periodToSyntax(period?: PeriodSelector): string {
   return `selected:${period.months.join(",")}`;
 }
 
-export function periodLabel(period?: PeriodSelector): string {
-  if (!period || period.kind === "current") return "Tháng hiện tại";
-  if (period.kind === "previous") return "Tháng trước";
-  if (period.kind === "next") return "Tháng sau";
-  if (period.kind === "offset")
-    return `${Math.abs(period.amount)} tháng ${period.amount < 0 ? "trước" : "sau"}`;
-  if (period.kind === "specific") return `Tháng ${period.month}`;
-  if (period.kind === "range") return `Tháng ${period.from}→${period.to}`;
-  if (period.kind === "selected") return `Tháng ${period.months.join(", ")}`;
-  if (period.kind === "even") return "Các tháng chẵn";
-  if (period.kind === "odd") return "Các tháng lẻ";
-  return "Từ đầu năm đến hiện tại";
+export function periodLabel(period?: PeriodSelector, currentMonth?: number): string {
+  if (!period || period.kind === "current")
+    return translateUi(currentMonth === undefined ? "Tháng hiện tại" : `Tháng ${currentMonth}`);
+  if (period.kind === "previous") {
+    if (currentMonth === undefined) return translateUi("Tháng trước");
+    const target = currentMonth - 1;
+    return target >= 1 ? translateUi(`Tháng ${target}`) : translateUi("Không có tháng trước");
+  }
+  if (period.kind === "next") {
+    if (currentMonth === undefined) return translateUi("Tháng sau");
+    const target = currentMonth + 1;
+    return target <= 12 ? translateUi(`Tháng ${target}`) : translateUi("Không có tháng sau");
+  }
+  if (period.kind === "offset") {
+    if (currentMonth === undefined)
+      return translateUi(`${Math.abs(period.amount)} tháng ${period.amount < 0 ? "trước" : "sau"}`);
+    const target = currentMonth + period.amount;
+    return target >= 1 && target <= 12
+      ? translateUi(`Tháng ${target}`)
+      : translateUi("Ngoài phạm vi năm");
+  }
+  if (period.kind === "specific") return translateUi(`Tháng ${period.month}`);
+  if (period.kind === "range" || period.kind === "selected")
+    return formatMonthSelectionSummary(resolvePeriod(period, 1).months);
+  if (period.kind === "even") return translateUi("Các tháng chẵn");
+  if (period.kind === "odd") return translateUi("Các tháng lẻ");
+  return translateUi(
+    currentMonth === undefined
+      ? "Từ đầu năm đến hiện tại"
+      : `Từ đầu năm đến tháng ${currentMonth}`,
+  );
 }
 
 export function astToTokens(
@@ -69,8 +88,9 @@ export function astToTokens(
   state: KkvState,
   projectId?: string,
   currentColumnId?: string,
+  currentMonth?: number,
 ): DisplayToken[] {
-  return astNodeToTokens(ast, state, projectId, currentColumnId);
+  return astNodeToTokens(ast, state, projectId, currentColumnId, currentMonth);
 }
 
 function astNodeToTokens(
@@ -78,6 +98,7 @@ function astNodeToTokens(
   state: KkvState,
   projectId?: string,
   currentColumnId?: string,
+  currentMonth?: number,
   parentOperator?: BinaryOperator,
   side?: "left" | "right",
 ): DisplayToken[] {
@@ -115,11 +136,9 @@ function astNodeToTokens(
       state.monthlyColumns.find((item) => item.id === displayColumnId)?.label ?? displayColumnId;
     const baseLabel =
       field?.scope === "monthly" || ast.columnId
-        ? `[${field?.label ?? ast.fieldId} · ${column ?? "Thực tế"} · ${periodLabel(ast.period)}]`
+        ? `[${field?.label ?? ast.fieldId} · ${column ?? translateUi("Thực tế")} · ${periodLabel(ast.period, currentMonth)}]`
         : `[${field?.label ?? ast.fieldId}]`;
-    const scopeLabel = projectScopeLabel(ast.projectScope);
-    const label = scopeLabel ? baseLabel.replace(/]$/, ` · ${scopeLabel}]`) : baseLabel;
-    return [{ raw, label }];
+    return [{ raw, label: baseLabel }];
   }
   if (ast.kind === "metricReference") {
     const metric = state.monthlySummaryMetrics.find((item) => item.id === ast.metricId);
@@ -131,10 +150,9 @@ function astNodeToTokens(
     const column =
       state.monthlyColumns.find((item) => item.id === displayColumnId)?.label ??
       displayColumnId ??
-      "Thực tế";
-    const baseLabel = `[${field?.label ?? ast.metricId} · ${column} · ${periodLabel(ast.period)}]`;
-    const scopeLabel = projectScopeLabel(ast.projectScope);
-    return [{ raw, label: scopeLabel ? baseLabel.replace(/]$/, ` · ${scopeLabel}]`) : baseLabel }];
+      translateUi("Thực tế");
+    const baseLabel = `[${field?.label ?? ast.metricId} · ${column} · ${periodLabel(ast.period, currentMonth)}]`;
+    return [{ raw, label: baseLabel }];
   }
   if (ast.kind === "summaryReference") {
     const summary =
@@ -145,12 +163,10 @@ function astNodeToTokens(
     const field = metric ? summaryMetricAsField(metric) : undefined;
     const column =
       state.monthlyColumns.find((item) => item.id === ast.columnId)?.label ?? ast.columnId;
-    const scopeLabel = projectScopeLabel(ast.projectScope);
-    const positionLabel = ast.summaryKind === "row" ? "Cột hiện tại" : "Kết quả cột";
-    const label = `[${summary?.label ?? ast.summaryId} · ${field?.label ?? ast.metricId} · ${column} · ${positionLabel}${
-      scopeLabel ? ` · ${scopeLabel}` : ""
-    }]`;
-    const raw = `[summary:${ast.summaryKind}|${ast.summaryId}|${ast.metricId}|${ast.columnId}${
+    const positionLabel =
+      ast.summaryKind === "row" ? periodLabel(ast.period, currentMonth) : translateUi("Kết quả cột");
+    const label = `[${summary?.label ?? ast.summaryId} · ${field?.label ?? ast.metricId} · ${column} · ${positionLabel}]`;
+    const raw = `[summary:${ast.summaryKind}|${ast.summaryId}|${ast.metricId}|${ast.columnId}|${periodToSyntax(ast.period)}${
       ast.projectScope ? `|${ast.projectScope}` : ""
     }]`;
     return [{ raw, label }];
@@ -158,9 +174,25 @@ function astNodeToTokens(
   if (ast.kind === "binary") {
     const operatorLabel = ast.operator === "*" ? "×" : ast.operator === "/" ? "÷" : ast.operator;
     const body = [
-      ...astNodeToTokens(ast.left, state, projectId, currentColumnId, ast.operator, "left"),
+      ...astNodeToTokens(
+        ast.left,
+        state,
+        projectId,
+        currentColumnId,
+        currentMonth,
+        ast.operator,
+        "left",
+      ),
       { raw: ast.operator, label: operatorLabel },
-      ...astNodeToTokens(ast.right, state, projectId, currentColumnId, ast.operator, "right"),
+      ...astNodeToTokens(
+        ast.right,
+        state,
+        projectId,
+        currentColumnId,
+        currentMonth,
+        ast.operator,
+        "right",
+      ),
     ];
     return parentOperator && needsParentheses(ast.operator, parentOperator, side)
       ? [{ raw: "(", label: "(" }, ...body, { raw: ")", label: ")" }]
@@ -171,7 +203,7 @@ function astNodeToTokens(
     { raw: `${functionName}(`, label: `${functionName} (` },
     ...ast.args.flatMap((argument, index) => [
       ...(index ? [{ raw: ",", label: "," }] : []),
-      ...astNodeToTokens(argument, state, projectId, currentColumnId),
+      ...astNodeToTokens(argument, state, projectId, currentColumnId, currentMonth),
     ]),
     { raw: ")", label: ")" },
   ];
@@ -228,8 +260,9 @@ export function astToBusinessExpression(
   state: KkvState,
   projectId?: string,
   currentColumnId?: string,
+  currentMonth?: number,
 ): string {
-  return astToTokens(ast, state, projectId, currentColumnId)
+  return astToTokens(ast, state, projectId, currentColumnId, currentMonth)
     .map((token) => token.label)
     .join(" ")
     .replace(/\s+/g, " ")
@@ -269,7 +302,7 @@ function astToRawTokens(
     ];
   if (ast.kind === "summaryReference")
     return [
-      `[summary:${ast.summaryKind}|${ast.summaryId}|${ast.metricId}|${ast.columnId}${
+      `[summary:${ast.summaryKind}|${ast.summaryId}|${ast.metricId}|${ast.columnId}|${periodToSyntax(ast.period)}${
         ast.projectScope ? `|${ast.projectScope}` : ""
       }]`,
     ];

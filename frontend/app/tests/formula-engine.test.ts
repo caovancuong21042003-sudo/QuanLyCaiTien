@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSeedState, DEMO_YEAR } from "../data/seed";
+import { createSeedState, DEMO_YEAR } from "../../test-data/seed";
 import {
   effectiveMonthlyField,
   fieldFormulaForColumn,
@@ -17,7 +17,6 @@ import { FormulaEngine } from "../formula/formula-engine";
 import { parseFormula } from "../formula/parser";
 import { typeCheck } from "../formula/type-checker";
 import { astToTokens } from "../formula/ast-utils";
-import { migrateState } from "../repositories/local-storage-repository";
 import type { ProjectMonthlyFieldConfig } from "../domain/types";
 
 const scalarValue = (result: ReturnType<FormulaEngine["evaluate"]>) =>
@@ -317,9 +316,9 @@ describe("Formula Engine", () => {
       "actual",
     );
 
-    expect(planExpression).toContain("Mức cải thiện · Kế hoạch · Tháng hiện tại");
-    expect(planExpression).not.toContain("Mức cải thiện · Thực tế · Tháng hiện tại");
-    expect(actualExpression).toContain("Mức cải thiện · Thực tế · Tháng hiện tại");
+    expect(planExpression).toContain("Giờ cải thiện · Kế hoạch · Tháng hiện tại");
+    expect(planExpression).not.toContain("Giờ cải thiện · Thực tế · Tháng hiện tại");
+    expect(actualExpression).toContain("Giờ cải thiện · Thực tế · Tháng hiện tại");
   });
 
   it("parser giữ phạm vi tất cả dự án của reference tổng hợp", () => {
@@ -392,8 +391,33 @@ describe("Formula Engine", () => {
 
   it("công thức tự coi kết quả tháng trước bị trống hoặc lỗi là 0", () => {
     const state = createSeedState();
+    const projectId = "project-3";
+    state.projectMonthlyFieldConfigs.push(
+      {
+        projectId,
+        fieldId: "reductionPeople",
+        visible: true,
+        allowedColumnIds: ["plan"],
+      },
+      {
+        projectId,
+        fieldId: "cumulativeReductionPeople",
+        visible: true,
+        allowedColumnIds: ["plan"],
+      },
+    );
+    [4, 5, 6].forEach((month) => {
+      state.monthlyValues.push({
+        projectId,
+        fieldId: "reductionPeople",
+        year: DEMO_YEAR,
+        month,
+        columnId: "plan",
+        value: 1,
+      });
+    });
     state.formulaOverrides = state.formulaOverrides.filter(
-      (item) => !(item.projectId === "project-5" && item.fieldId === "cumulativeReductionPeople"),
+      (item) => !(item.projectId === projectId && item.fieldId === "cumulativeReductionPeople"),
     );
     const field = state.fieldDefinitions.find((item) => item.code === "cumulativeReductionPeople")!;
     field.inputMode = "formula";
@@ -408,12 +432,12 @@ describe("Formula Engine", () => {
 
     const engine = new FormulaEngine(state);
 
-    expect(scalarValue(engine.calculate("project-5", field.id, DEMO_YEAR, 4, "plan"))).toBeNull();
-    expect(scalarValue(engine.calculate("project-5", field.id, DEMO_YEAR, 5, "plan"))).toBe(2);
-    expect(scalarValue(engine.calculate("project-5", field.id, DEMO_YEAR, 6, "plan"))).toBe(4);
+    expect(scalarValue(engine.calculate(projectId, field.id, DEMO_YEAR, 4, "plan"))).toBe(1);
+    expect(scalarValue(engine.calculate(projectId, field.id, DEMO_YEAR, 5, "plan"))).toBe(2);
+    expect(scalarValue(engine.calculate(projectId, field.id, DEMO_YEAR, 6, "plan"))).toBe(3);
   });
 
-  it("công thức riêng tự xử lý tháng trước chưa có dữ liệu", () => {
+  it("công thức riêng dùng 0 khi tháng trước và đầu vào chưa có dữ liệu", () => {
     const state = createSeedState();
     const fieldId = "cumulativeReductionPeople";
     state.formulaOverrides.push({
@@ -434,15 +458,12 @@ describe("Formula Engine", () => {
     });
 
     const engine = new FormulaEngine(state);
-    const input = scalarValue(
-      engine.calculate("project-1", "reductionPeople", DEMO_YEAR, 5, "plan"),
-    );
     const result = scalarValue(engine.calculate("project-1", fieldId, DEMO_YEAR, 5, "plan"));
 
-    expect(result).toBe(input);
+    expect(result).toBe(0);
   });
 
-  it("4. January tham chiếu Previous Month không vượt năm", () => {
+  it("4. Tháng trước của T1 được dùng như 0 trong công thức số", () => {
     const state = createSeedState();
     const result = new FormulaEngine(state).evaluate(
       "project-1",
@@ -451,12 +472,22 @@ describe("Formula Engine", () => {
       1,
       "actual",
     );
-    expect(scalarValue(result)).toBeNull();
-    expect(result.errorCode).toBe("OutOfPeriodRange");
+    expect(scalarValue(result)).toBe(0);
+    expect(result.state).toBe("Value");
   });
 
   it("5. Previous Month không bỏ qua tháng NULL", () => {
     const state = createSeedState();
+    state.monthlyValues = state.monthlyValues.filter(
+      (item) =>
+        !(
+          item.projectId === "project-1" &&
+          item.fieldId === "productionQty" &&
+          item.year === DEMO_YEAR &&
+          item.month === 2 &&
+          item.columnId === "actual"
+        ),
+    );
     state.monthlyValues.push({
       projectId: "project-1",
       fieldId: "productionQty",
@@ -476,19 +507,12 @@ describe("Formula Engine", () => {
     expect(scalarValue(result)).toBeNull();
   });
 
-  it("6. NULL + 10 vẫn là NULL", () => {
+  it("6. NULL + 10 dùng NULL như 0", () => {
     const result = evaluateAst(binary("+", lit(null), lit(10)), {
       resolve: () => valueResult(scalar(null)),
     });
-    expect(result.state).toBe("Null");
-  });
-
-  it("7. COALESCE(NULL, 0) trả 0", () => {
-    const result = evaluateAst(
-      { kind: "function", name: "COALESCE", args: [lit(null), lit(0)] },
-      { resolve: () => valueResult(scalar(null)) },
-    );
-    expect(scalarValue(result)).toBe(0);
+    expect(scalarValue(result)).toBe(10);
+    expect(result.state).toBe("Value");
   });
 
   it("8. SUM bỏ qua phần tử NULL", () => {
@@ -501,12 +525,12 @@ describe("Formula Engine", () => {
     expect(scalarValue(result)).toBe(15);
   });
 
-  it("9. SUM toàn NULL trả NULL", () => {
+  it("9. SUM toàn NULL trả 0", () => {
     const result = evaluateAst(
       { kind: "function", name: "SUM", args: [ref("values")] },
       { resolve: () => valueResult(series("month", { "m:1": null, "m:2": null })) },
     );
-    expect(scalarValue(result)).toBeNull();
+    expect(scalarValue(result)).toBe(0);
   });
 
   it("10. chia cho 0 trả DivideByZero", () => {
@@ -607,7 +631,7 @@ describe("Formula Engine", () => {
             : series("month", { "m:2": 20, "m:3": 3 }),
         ),
     });
-    expect(result.value).toEqual(series("month", { "m:1": null, "m:2": null, "m:3": 33 }));
+    expect(result.value).toEqual(series("month", { "m:1": 10, "m:2": 20, "m:3": 33 }));
   });
 
   it("ghép hai chuỗi dự án theo ID, không phụ thuộc thứ tự phần tử", () => {
@@ -691,6 +715,21 @@ describe("Formula Engine", () => {
   it("14. phát hiện vòng giữa hai field", () => {
     const state = createSeedState();
     state.formulaOverrides = [];
+    state.projects.find((item) => item.id === "project-1")!.templateId = undefined;
+    state.projectMonthlyFieldConfigs.push(
+      {
+        projectId: "project-1",
+        fieldId: "savingHours",
+        visible: true,
+        allowedColumnIds: ["actual"],
+      },
+      {
+        projectId: "project-1",
+        fieldId: "savingUsd",
+        visible: true,
+        allowedColumnIds: ["actual"],
+      },
+    );
     state.fieldDefinitions.find((item) => item.code === "savingHours")!.formula = formula(
       "savingHours",
       ref("savingUsd", "actual", { kind: "current" }),
@@ -955,46 +994,17 @@ describe("Formula Engine", () => {
     expect(richTextToPlainText(document)).toBe("Mục tiêu Giảm thời gian setup");
   });
 
-  it("bộ seed có đủ 48 hạng mục của sheet chính và giữ các công thức đặc thù", () => {
+  it("bộ seed gọn có đúng 4 dự án và ba cách cấu hình", () => {
     const state = createSeedState();
-    const engine = new FormulaEngine(state);
-
-    expect(state.projects).toHaveLength(48);
+    expect(state.projects).toHaveLength(4);
+    expect(state.projects.filter((item) => item.templateId === "quality")).toHaveLength(2);
+    expect(state.projects.filter((item) => item.templateId === "cycle")).toHaveLength(1);
+    expect(state.projects.filter((item) => !item.templateId)).toHaveLength(1);
     expect(
-      scalarValue(engine.calculate("project-1", "savingUsd", DEMO_YEAR, 3, "actual")),
-    ).toBeCloseTo(40_930 * 0.7166 * (0.0057 - 0.0023));
-    expect(
-      scalarValue(engine.calculate("project-2", "savingUsd", DEMO_YEAR, 3, "actual")),
-    ).toBeCloseTo(3 * 2 * 0.59 * 2);
-    expect(
-      scalarValue(engine.calculate("project-3", "savingUsd", DEMO_YEAR, 3, "actual")),
-    ).toBeCloseTo(((40_320 * (32 - 30)) / 3600 / 4) * 9.6);
-    expect(
-      scalarValue(engine.calculate("project-4", "savingUsd", DEMO_YEAR, 4, "actual")),
-    ).toBeCloseTo(3 * 8 * 21 * 3);
-    expect(
-      scalarValue(engine.calculate("project-5", "savingUsd", DEMO_YEAR, 7, "plan")),
-    ).toBeCloseTo(6 * 11 * 27 * 3);
-    expect(
-      scalarValue(engine.calculate("project-5", "savingUsd", DEMO_YEAR, 7, "actual")),
-    ).toBeNull();
-  });
-
-  it("tổng năm của 5 project khớp các ô AP/AQ trong Excel", () => {
-    const state = createSeedState();
-    const annual = (projectId: string, columnId: string) =>
-      annualSummaryValue(state, projectId, "savingUsd", columnId);
-
-    expect(annual("project-1", "plan")).toBeCloseTo(525.41112);
-    expect(annual("project-1", "actual")).toBeCloseTo(869.56708418);
-    expect(annual("project-2", "plan")).toBeCloseTo(49.56);
-    expect(annual("project-2", "actual")).toBeCloseTo(25.96);
-    expect(annual("project-3", "plan")).toBeCloseTo(1152);
-    expect(annual("project-3", "actual")).toBeCloseTo(282.72);
-    expect(annual("project-4", "plan")).toBeCloseTo(14976);
-    expect(annual("project-4", "actual")).toBeCloseTo(6768);
-    expect(annual("project-5", "plan")).toBeCloseTo(55506);
-    expect(annual("project-5", "actual")).toBeNull();
+      state.fieldDefinitions.filter(
+        (item) => item.ownerType === "project" && item.ownerId === "project-4",
+      ),
+    ).toHaveLength(5);
   });
 
   it("field lũy kế lấy giá trị cuối kỳ thay vì cộng lặp", () => {
@@ -1008,61 +1018,22 @@ describe("Formula Engine", () => {
     expect(definition?.formula.ast).toMatchObject({ kind: "function", name: "LAST" });
   });
 
-  it("AMR Logistics khởi tạo lũy kế ở tháng 9 rồi phụ thuộc tháng trước", () => {
+  it("cả công thức theo mẫu và công thức riêng đều sinh được kết quả", () => {
     const state = createSeedState();
     const engine = new FormulaEngine(state);
-    const cumulative = [9, 10, 11, 12].map((month) =>
-      scalarValue(
-        engine.calculate("project-6", "cumulativeReductionPeople", DEMO_YEAR, month, "plan"),
-      ),
-    );
-    const savings = [9, 10, 11, 12].map((month) =>
-      Number(scalarValue(engine.calculate("project-6", "savingUsd", DEMO_YEAR, month, "plan"))),
-    );
 
-    expect(cumulative).toEqual([1, 2, 4, 6]);
-    expect(savings).toEqual([660, 1584, 2904, 4950]);
-    expect(savings.reduce((sum, value) => sum + value, 0)).toBe(10098);
     expect(
-      scalarValue(engine.calculate("project-6", "savingUsd", DEMO_YEAR, 12, "actual")),
-    ).toBeNull();
-  });
-
-  it("RPA giữ nguyên khác biệt giữa 0 và NULL", () => {
-    const state = createSeedState();
-    const engine = new FormulaEngine(state);
-    const actual = state.periods.map(
-      (period) =>
-        scalarValue(
-          engine.calculate("project-7", "savingUsd", DEMO_YEAR, period.month, "actual"),
-        ) as number | null,
-    );
-
-    expect(actual.slice(0, 6)).toEqual([1800, 0, 0, 273, 189, 0]);
-    expect(actual[6]).toBe(0);
-    expect(annualSummaryValue(state, "project-7", "savingUsd", "actual")).toBe(2262);
-  });
-
-  it("bảo dưỡng khuôn và shot VN082311-0102 khớp tổng Excel", () => {
-    const state = createSeedState();
-    const annual = (projectId: string, columnId: string) =>
-      annualSummaryValue(state, projectId, "savingUsd", columnId);
-
-    expect(annual("project-8", "plan")).toBe(1440);
-    expect(annual("project-8", "actual")).toBe(651);
-    expect(annual("project-9", "plan")).toBeCloseTo(125.20625);
-    expect(annual("project-9", "actual")).toBeCloseTo(56.615);
-  });
-
-  it("hạng mục được nhập thêm giữ đúng kết quả tại dòng nguồn Excel", () => {
-    const result = new FormulaEngine(createSeedState()).calculate(
-      "project-10",
-      "savingUsd",
-      DEMO_YEAR,
-      3,
-      "actual",
-    );
-    expect(scalarValue(result)).toBeCloseTo(4.4636265);
+      scalarValue(engine.calculate("project-1", "savingUsd", DEMO_YEAR, 3, "actual")),
+    ).not.toBeNull();
+    expect(
+      scalarValue(engine.calculate("project-2", "savingUsd", DEMO_YEAR, 3, "actual")),
+    ).not.toBeNull();
+    expect(
+      scalarValue(engine.calculate("project-3", "savingUsd", DEMO_YEAR, 3, "actual")),
+    ).not.toBeNull();
+    expect(
+      scalarValue(engine.calculate("project-4", "custom-saving", DEMO_YEAR, 3, "actual")),
+    ).not.toBeNull();
   });
 
   it("calendar field dùng chung theo năm và tháng, không phụ thuộc project hay cột dữ liệu", () => {
@@ -1071,7 +1042,7 @@ describe("Formula Engine", () => {
     expect(scalarValue(engine.calculate("project-1", "workingDays", DEMO_YEAR, 1, "plan"))).toBe(
       24,
     );
-    expect(scalarValue(engine.calculate("project-8", "workingDays", DEMO_YEAR, 1, "actual"))).toBe(
+    expect(scalarValue(engine.calculate("project-2", "workingDays", DEMO_YEAR, 1, "actual"))).toBe(
       24,
     );
     expect(
@@ -1306,10 +1277,10 @@ describe("Formula Engine", () => {
       scalarValue(
         new FormulaEngine(state).calculate("project-1", "productionQty", DEMO_YEAR, 3, "actual"),
       ),
-    ).toBe(40_930);
+    ).toBe(93_000);
   });
 
-  it("COVER FRONT đổi Actual Qty T3 từ 9.840 lên 10.000 cập nhật hiệu quả và tổng năm", () => {
+  it("đổi sản lượng thực tế cập nhật hiệu quả tháng và tổng năm", () => {
     const state = createSeedState();
     const projectId = "project-3";
     const setProjectValue = (fieldId: string, value: number) => {
@@ -1416,9 +1387,11 @@ describe("Formula Engine", () => {
   it("nhãn riêng của một project không ảnh hưởng project khác", () => {
     const state = createSeedState();
     const field = state.fieldDefinitions.find((item) => item.code === "actualCycle")!;
-    const first = state.projectMonthlyFieldConfigs.find(
-      (item) => item.projectId === "project-1" && item.fieldId === field.id,
-    )!;
+    const first: ProjectMonthlyFieldConfig = {
+      projectId: "project-1",
+      fieldId: field.id,
+    };
+    state.projectMonthlyFieldConfigs.push(first);
     first.displayLabel = "Tỷ lệ lỗi sau cải tiến";
     expect(effectiveMonthlyField(state, "project-1", field).label).toBe("Tỷ lệ lỗi sau cải tiến");
     expect(effectiveMonthlyField(state, "project-3", field).label).toBe("Cycle thực tế");
@@ -1449,62 +1422,6 @@ describe("Formula Engine", () => {
     expect(scalarValue(difference)).toBeCloseTo(plan - actual);
   });
 
-  it("dữ liệu schema cũ được reset về seed của schema hiện tại", () => {
-    const legacy = createSeedState();
-    legacy.schemaVersion = 10;
-    const {
-      projectMonthlyFieldConfigs: _removedConfig,
-      projectFieldTemplates: _removedTemplates,
-      ...legacyWithoutProjectConfig
-    } = legacy;
-    const migrated = migrateState(legacyWithoutProjectConfig);
-    expect(migrated.schemaVersion).toBe(createSeedState().schemaVersion);
-    expect(migrated.projectFieldTemplates.length).toBeGreaterThan(0);
-    expect(
-      scalarValue(
-        new FormulaEngine(migrated).calculate("project-1", "savingUsd", DEMO_YEAR, 3, "actual"),
-      ),
-    ).toBeCloseTo(40_930 * 0.7166 * (0.0057 - 0.0023));
-  });
-
-  it("không cố giữ dữ liệu của schema cũ", () => {
-    const legacy = createSeedState();
-    legacy.schemaVersion = 10;
-    const oldDemoCodes = ["KKV-001", "KKV-002", "KKV-003", "KKV-004", "KKV-005", "KKV-006"];
-    legacy.projects = legacy.projects.slice(0, oldDemoCodes.length).map((project, index) => ({
-      ...project,
-      code: oldDemoCodes[index],
-      name: index === 0 ? "Tên người dùng đã chỉnh" : project.name,
-    }));
-    const storedValue = legacy.monthlyValues.find(
-      (item) =>
-        item.projectId === "project-1" &&
-        item.fieldId === "productionQty" &&
-        item.month === 3 &&
-        item.columnId === "actual",
-    )!;
-    storedValue.value = 12_345;
-
-    const {
-      projectMonthlyFieldConfigs: _removedConfig,
-      projectFieldTemplates: _removedTemplates,
-      ...legacyWithoutProjectConfig
-    } = legacy;
-    const migrated = migrateState(legacyWithoutProjectConfig);
-
-    expect(migrated.projects.length).toBeGreaterThan(6);
-    expect(migrated.projects[0].name).not.toBe("Tên người dùng đã chỉnh");
-    expect(
-      migrated.monthlyValues.find(
-        (item) =>
-          item.projectId === "project-1" &&
-          item.fieldId === "productionQty" &&
-          item.month === 3 &&
-          item.columnId === "actual",
-      )?.value,
-    ).not.toBe(12_345);
-  });
-
   it("công thức dòng tổng hợp có thể gom cùng một field từ tất cả dự án", () => {
     const state = createSeedState();
     const engine = new FormulaEngine(state);
@@ -1515,7 +1432,7 @@ describe("Formula Engine", () => {
     const month = 4;
     const expected = projectsForYear(state)
       .map((project) =>
-        scalarValue(engine.calculate(project.id, "savingUsd", DEMO_YEAR, month, "actual")),
+        scalarValue(engine.calculateMetric(project.id, "savingUsd", DEMO_YEAR, month, "actual")),
       )
       .filter((value): value is number => typeof value === "number")
       .reduce((sum, value) => sum + value, 0);
@@ -1661,7 +1578,7 @@ describe("Formula Engine", () => {
     ).toBeCloseTo(expected);
   });
 
-  it("ô giao chưa có công thức cột trả về NULL để giao diện vẫn hiển thị dấu gạch", () => {
+  it("ô giao dùng 0 khi nguồn của công thức chưa có kết quả", () => {
     const state = createSeedState();
     const summaryColumn = state.summaryColumns.find((item) => item.code === "annualTotal")!;
     state.summaryFormulas = state.summaryFormulas.filter(
@@ -1688,8 +1605,8 @@ describe("Formula Engine", () => {
       "actual",
     );
 
-    expect(result.state).toBe("Null");
-    expect(scalarValue(result)).toBeNull();
+    expect(result.state).toBe("Value");
+    expect(scalarValue(result)).toBe(0);
   });
 
   it("công thức cột tổng hợp có thể đọc một khoảng tháng do người dùng định nghĩa", () => {

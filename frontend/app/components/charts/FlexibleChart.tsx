@@ -4,11 +4,15 @@ import type { ChartDataSet, ChartDataSeries } from "../../domain/chart-data";
 import type { ChartDefinition, ChartValueAxis } from "../../domain/types";
 import { HorizontalBarChart } from "./HorizontalBarChart";
 import { PieChart } from "./PieChart";
+import { chartPointProps } from "./chart-point";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 interface FlexibleChartProps {
   definition: ChartDefinition;
   data: ChartDataSet;
   compact?: boolean;
+  onCategorySelect?: (key: string) => void;
 }
 
 interface Domain {
@@ -42,6 +46,17 @@ function stackedExtremes(series: ChartDataSeries[]) {
   });
 }
 
+function niceStep(rawStep: number) {
+  if (!Number.isFinite(rawStep) || rawStep <= 0) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const fraction = rawStep / magnitude;
+  if (fraction <= 1) return magnitude;
+  if (fraction <= 2) return 2 * magnitude;
+  if (fraction <= 2.5) return 2.5 * magnitude;
+  if (fraction <= 5) return 5 * magnitude;
+  return 10 * magnitude;
+}
+
 function domainFor(
   series: ChartDataSeries[],
   axis: ChartValueAxis,
@@ -61,8 +76,10 @@ function domainFor(
   const minimum = Math.min(0, ...values);
   const maximum = Math.max(0, ...values);
   if (minimum === maximum) return { min: minimum - 1, max: maximum + 1 };
-  const padding = (maximum - minimum) * 0.08;
-  return { min: minimum - padding, max: maximum + padding };
+  const step = niceStep((maximum - minimum) / 4);
+  const niceMin = minimum < 0 ? Math.floor(minimum / step) * step : 0;
+  const niceMax = maximum > 0 ? Math.ceil(maximum / step) * step : 0;
+  return niceMin === niceMax ? { min: niceMin - step, max: niceMax + step } : { min: niceMin, max: niceMax };
 }
 
 function yPosition(value: number, domain: Domain, top: number, height: number) {
@@ -102,17 +119,26 @@ function legendShape(series: ChartDataSeries) {
   return { width: 11, height: 11, borderRadius: 0.5, opacity: 1 };
 }
 
-export function FlexibleChart({ definition, data, compact = false }: FlexibleChartProps) {
+export function FlexibleChart({
+  definition,
+  data,
+  compact = false,
+  onCategorySelect,
+}: FlexibleChartProps) {
+  useI18n();
   const [hover, setHover] = useState<HoverValue | null>(null);
   const idPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   if (definition.presentation === "pie" || definition.presentation === "donut")
-    return <PieChart definition={definition} data={data} />;
+    return <PieChart definition={definition} data={data} onCategorySelect={onCategorySelect} />;
   const useHorizontal =
     definition.orientation === "horizontal" ||
     (definition.orientation === "auto" &&
       definition.categoryAxis === "project" &&
       data.categories.length >= 12);
-  if (useHorizontal) return <HorizontalBarChart definition={definition} data={data} />;
+  if (useHorizontal)
+    return (
+      <HorizontalBarChart definition={definition} data={data} onCategorySelect={onCategorySelect} />
+    );
   const width = 1000;
   const height = compact ? 310 : svgHeight[definition.height];
   const margin = { top: 26, right: 76, bottom: 58, left: 76 };
@@ -168,7 +194,7 @@ export function FlexibleChart({ definition, data, compact = false }: FlexibleCha
                 {series.suffix ? ` · ${series.suffix}` : ""}
               </Typography>
               {series.errorCount > 0 && (
-                <Chip size="small" color="error" label={`${series.errorCount} lỗi`} />
+                <Chip size="small" color="error" label={translateUi(`${series.errorCount} lỗi`)} />
               )}
             </Stack>
           );
@@ -181,7 +207,7 @@ export function FlexibleChart({ definition, data, compact = false }: FlexibleCha
       >
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          role="img"
+          role={onCategorySelect ? "group" : "img"}
           aria-label={definition.name}
           style={{ display: "block", width: "100%", height: "auto", overflow: "visible" }}
         >
@@ -313,6 +339,11 @@ export function FlexibleChart({ definition, data, compact = false }: FlexibleCha
                     onMouseEnter={(event) => showHover(event, series, index, value)}
                     onMouseMove={(event) => showHover(event, series, index, value)}
                     onMouseLeave={() => setHover(null)}
+                    {...chartPointProps(
+                      data.categories[index].key,
+                      data.categories[index].label,
+                      onCategorySelect,
+                    )}
                   />
                   {series.definition.showValue && (
                     <text
@@ -391,6 +422,11 @@ export function FlexibleChart({ definition, data, compact = false }: FlexibleCha
                             onMouseEnter={(event) => showHover(event, series, index, value)}
                             onMouseMove={(event) => showHover(event, series, index, value)}
                             onMouseLeave={() => setHover(null)}
+                            {...chartPointProps(
+                              data.categories[index].key,
+                              data.categories[index].label,
+                              onCategorySelect,
+                            )}
                           />
                           {series.definition.showValue && (
                             <text x={x} y={y - 11} textAnchor="middle" fontSize="10" fill="#3E5459">
@@ -420,9 +456,7 @@ export function FlexibleChart({ definition, data, compact = false }: FlexibleCha
                 textAnchor="middle"
                 fontSize="16"
                 fill="#617379"
-              >
-                Chưa có dữ liệu phù hợp với cấu hình
-              </text>
+              >{translateUi("Chưa có dữ liệu phù hợp với cấu hình")}</text>
             </g>
           )}
         </svg>

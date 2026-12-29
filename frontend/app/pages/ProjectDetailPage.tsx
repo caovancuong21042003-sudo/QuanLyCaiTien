@@ -1,4 +1,6 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { projectOptionLabel } from "../domain/project-information";
+import { ProjectInformationForm } from "../components/projects/ProjectInformationForm";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   Autocomplete,
   Box,
@@ -6,9 +8,15 @@ import {
   Card,
   CardContent,
   Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Menu,
+  MenuItem,
   Grid,
   IconButton,
-  MenuItem,
   Paper,
   Stack,
   Tab,
@@ -26,10 +34,11 @@ import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
 import AddRounded from "@mui/icons-material/AddRounded";
 import DoneRounded from "@mui/icons-material/DoneRounded";
 import EditRounded from "@mui/icons-material/EditRounded";
-import DeleteOutlineRounded from "@mui/icons-material/DeleteOutlineRounded";
+import VisibilityOffOutlined from "@mui/icons-material/VisibilityOffOutlined";
 import FunctionsRounded from "@mui/icons-material/FunctionsRounded";
 import SettingsRounded from "@mui/icons-material/SettingsRounded";
 import { useKkv } from "../context/kkv-context";
+import { useI18n, useLocalizedState } from "../i18n/i18n-context";
 import {
   calendarValue,
   defaultMonthlyColumnId,
@@ -44,28 +53,50 @@ import {
   numericValueNotes,
   projectsForYear,
 } from "../domain/metadata";
-import type { NumericValue, ProjectFieldDefinition } from "../domain/types";
+import type { MonthlyValue, NumericValue, ProjectFieldDefinition } from "../domain/types";
 import { isLibraryField, isProjectOwnedField } from "../domain/field-ownership";
 import { DynamicProjectFields } from "../components/dynamic-fields/DynamicProjectFields";
-import { RichTextEditor } from "../components/rich-text/RichTextEditor";
 import { TableWorkspace } from "../components/table-workspace/TableWorkspace";
-import { FormulaEngine } from "../formula/formula-engine";
+import { CalculationReader as FormulaEngine } from "../services/calculation-reader";
 import {
   buildFormulaHoverContent,
   useFormulaHoverCard,
 } from "../components/formula-hover/useFormulaHoverCard";
-import { BufferedTextField } from "../components/BufferedTextField";
 import { formulaErrorLabel } from "../domain/field-labels";
 import { FieldValueDisplay } from "../components/dynamic-fields/FieldValueDisplay";
 import { TypedFieldInput } from "../components/dynamic-fields/TypedFieldInput";
 import { fieldInputWidth } from "../domain/field-behavior";
 import { ProjectFieldManagerDrawer } from "../components/projects/ProjectFieldManagerDrawer";
-import { MonthlyFieldManagerDrawer } from "../components/projects/MonthlyFieldManagerDrawer";
+import { MonthlyFieldManagerDialog } from "../components/projects/MonthlyFieldManagerDialog";
 import { astToBusinessExpression } from "../formula/ast-utils";
 import { formatMonthRange } from "../utils/month-range";
-import { FormulaConfigPage } from "./FormulaConfigPage";
+import { FormulaConfigPage, type FormulaQuickEditorContext } from "./FormulaConfigPage";
+import { ProjectChartsPanel } from "../components/charts/ProjectChartsPanel";
+import { projectChartsVisible } from "../domain/ui-features";
+import {
+  ProjectDocumentButton,
+  ProjectDocuments,
+  type DocumentAttachmentTarget,
+} from "../components/projects/ProjectDocuments";
+import { useProjectDocuments } from "../components/projects/useProjectDocuments";
+import {
+  projectDocumentTargetKey,
+  type ProjectDocumentLink,
+  type ProjectDocumentTarget,
+} from "../services/project-documents-api";
 
-export type ProjectDetailSection = "info" | "monthly";
+import { useToast } from "../context/toast-context";
+import {
+  parseMonthlyClipboardValue,
+  readMonthlyClipboard,
+  writeMonthlyClipboard,
+} from "../domain/monthly-clipboard";
+import { translateMonth, translateUi } from "../i18n/ui-translate";
+
+type MonthlyEdit = Pick<MonthlyValue, "fieldId" | "month" | "columnId" | "value">;
+type FormulaCell = Pick<FormulaQuickEditorContext, "fieldId" | "columnId" | "month">;
+
+export type ProjectDetailSection = "info" | "monthly" | "charts" | "documents";
 
 export function ProjectDetailPage({
   projectId,
@@ -80,36 +111,76 @@ export function ProjectDetailPage({
   onSelectProject: (projectId: string) => void;
   onSectionChange: (section: ProjectDetailSection) => void;
 }) {
-  const { state, updateState } = useKkv();
+  const { state, saving, dirty, syncError, updateState, saveProject, saveChanges } = useKkv();
+  const displayState = useLocalizedState(state);
+  const { t, monthLabel } = useI18n();
   const [editing, setEditing] = useState(false);
   const [managingFields, setManagingFields] = useState(false);
   const [managingMonthlyFields, setManagingMonthlyFields] = useState(false);
   const [selectedMonthlyFieldCode, setSelectedMonthlyFieldCode] = useState<string>();
-  const [quickFormulaFieldId, setQuickFormulaFieldId] = useState<string>();
-  const tab = { info: 0, monthly: 1 }[section];
-  const projects = projectsForYear(state);
+  const [quickFormulaCell, setQuickFormulaCell] = useState<FormulaCell>();
+  const [documentTarget, setDocumentTarget] = useState<DocumentAttachmentTarget>();
+  const tab = section === "charts" && !projectChartsVisible ? "info" : section;
+  const projects = projectsForYear(displayState);
   const project = projects.find((item) => item.id === projectId) ?? projects[0];
-  const engine = useMemo(() => new FormulaEngine(state), [state]);
+  const rawProject =
+    projectsForYear(state).find((item) => item.id === project?.id) ?? project;
+  const documentLibrary = useProjectDocuments(project?.id, project?.version);
+  const documentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const document of documentLibrary.items) {
+      for (const link of document.links) {
+        const key = projectDocumentTargetKey(link);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [documentLibrary.items]);
+  const engine = useMemo(() => new FormulaEngine(displayState), [displayState]);
   if (!project)
     return (
       <Stack spacing={2}>
         <Box>
-          <Typography variant="h4">Quản lý dự án</Typography>
-          <Typography color="text.secondary">Năm dữ liệu {state.selectedYear}</Typography>
+          <Typography variant="h4">{t("projects.title")}</Typography>
+          <Typography color="text.secondary">
+            {t("app.yearPrefix", { year: state.selectedYear })}
+          </Typography>
         </Box>
         <Card variant="outlined">
           <CardContent>
-            <Typography variant="h6">Năm {state.selectedYear} chưa có dự án</Typography>
-            <Typography color="text.secondary">
-              Dữ liệu của mỗi năm được quản lý độc lập. Hãy tạo dự án đầu tiên để bắt đầu nhập dữ
-              liệu.
+            <Typography variant="h6">
+              {t("table.emptyYearTitle", { year: state.selectedYear })}
             </Typography>
+            <Typography color="text.secondary">{t("projects.emptyYearDesc")}</Typography>
           </CardContent>
         </Card>
       </Stack>
     );
-  const fields = monthlyFieldsForProject(state, project.id);
-  const detailProjectFields = projectFieldsForProject(state, project.id);
+  const fields = monthlyFieldsForProject(displayState, project.id);
+  const detailProjectFields = projectFieldsForProject(displayState, project.id);
+  const attachmentCount = (target: ProjectDocumentTarget) =>
+    documentCounts.get(projectDocumentTargetKey(target)) ?? 0;
+  const fieldAttachment = (fieldId: string, label: string) => (
+    <ProjectDocumentButton
+      count={attachmentCount({ fieldId })}
+      label={label}
+      onClick={() => setDocumentTarget({ fieldId, label })}
+    />
+  );
+  const documentLinkLabel = (link: ProjectDocumentLink) => {
+    const field =
+      fields.find((item) => item.id === link.fieldId) ??
+      detailProjectFields.find((item) => item.id === link.fieldId) ??
+      displayState.fieldDefinitions.find((item) => item.id === link.fieldId);
+    const column = displayState.monthlyColumns.find((item) => item.id === link.columnId);
+    return [
+      field?.label ?? translateUi("Chỉ tiêu đã ẩn hoặc xóa"),
+      column?.label,
+      link.month && monthLabel(link.month),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
   const evaluationMonth = state.periods.at(-1)?.month ?? 12;
   const actualColumn = defaultMonthlyColumnId(state);
   const values = Object.fromEntries(
@@ -144,13 +215,9 @@ export function ProjectDetailPage({
       return [field.id, numericValueNotes(stored)] as const;
     }),
   );
-  const updateProject = (patch: Partial<typeof project>) =>
-    updateState((current) => ({
-      ...current,
-      projects: current.projects.map((item) =>
-        item.id === project.id ? { ...item, ...patch } : item,
-      ),
-    }));
+  const updateProject = (patch: Partial<typeof project>) => {
+    void saveProject(project.id, patch).catch(() => undefined);
+  };
   const updateValue = (code: string, value: unknown) =>
     updateState((current) => {
       const exists = current.fieldValues.some(
@@ -199,38 +266,17 @@ export function ProjectDetailPage({
           : [...current.fieldValues, { projectId: project.id, fieldId: code, value: nextValue }],
       };
     });
-  const updateMonthly = (fieldId: string, month: number, columnId: string, value: unknown) =>
+  const updateMonthly = (edits: MonthlyEdit[]) =>
     updateState((current) => {
-      const exists = current.monthlyValues.some(
-        (item) =>
-          item.projectId === project.id &&
-          item.fieldId === fieldId &&
-          item.year === current.selectedYear &&
-          item.month === month &&
-          item.columnId === columnId,
-      );
-      const monthlyValues = exists
-        ? current.monthlyValues.map((item) =>
-            item.projectId === project.id &&
-            item.fieldId === fieldId &&
-            item.year === current.selectedYear &&
-            item.month === month &&
-            item.columnId === columnId
-              ? { ...item, value }
-              : item,
-          )
-        : [
-            ...current.monthlyValues,
-            {
-              projectId: project.id,
-              fieldId,
-              year: current.selectedYear,
-              month,
-              columnId,
-              value,
-            },
-          ];
-      return { ...current, monthlyValues };
+      const key = (item: MonthlyValue) =>
+        JSON.stringify([item.projectId, item.year, item.fieldId, item.month, item.columnId]);
+      const values = new Map(current.monthlyValues.map((item) => [key(item), item]));
+      for (const edit of edits) {
+        const item = { ...edit, projectId: project.id, year: current.selectedYear };
+        if (edit.value == null) values.delete(key(item));
+        else values.set(key(item), item);
+      }
+      return { ...current, monthlyValues: [...values.values()] };
     });
 
   const setMonthlyFieldVisibility = (fieldId: string, visible: boolean) =>
@@ -244,13 +290,10 @@ export function ProjectDetailPage({
       if (!field) return current;
       const existing = projectMonthlyFieldConfig(current, project.id, fieldId);
       const saved = {
+        ...existing,
         projectId: project.id,
         fieldId,
         visible,
-        allowedColumnIds:
-          existing?.allowedColumnIds ?? current.monthlyColumns.map((column) => column.id),
-        displayLabel: existing?.displayLabel,
-        displaySuffix: existing?.displaySuffix,
       };
       return {
         ...current,
@@ -267,11 +310,11 @@ export function ProjectDetailPage({
     setSelectedMonthlyFieldCode(fieldId);
     setManagingMonthlyFields(true);
   };
-  const configureMonthlyFormula = (fieldId: string) => {
-    setQuickFormulaFieldId(fieldId);
+  const configureMonthlyFormula = (fieldId: string, columnId?: string, month?: number) => {
+    setQuickFormulaCell({ fieldId, columnId, month });
   };
   const configureProjectFormula = (fieldId: string) => {
-    setQuickFormulaFieldId(fieldId);
+    setQuickFormulaCell({ fieldId });
   };
 
   const calculated = (field: ProjectFieldDefinition, month: number, columnId: string) =>
@@ -315,7 +358,7 @@ export function ProjectDetailPage({
         formula.columnId === columnId,
     );
     return definition
-      ? astToBusinessExpression(definition.formula.ast, state, project.id, columnId)
+      ? astToBusinessExpression(definition.formula.ast, displayState, project.id, columnId)
       : undefined;
   };
 
@@ -325,16 +368,20 @@ export function ProjectDetailPage({
         direction={{ xs: "column", md: "row" }}
         sx={{ justifyContent: "space-between", alignItems: { md: "center" }, gap: 1 }}
       >
-        <Stack direction="row" sx={{ gap: 1, alignItems: "center" }}>
+        <Stack direction="row" sx={{ gap: 1, alignItems: "flex-start", minWidth: 0, flex: 1 }}>
           <Button startIcon={<ArrowBackRounded />} onClick={onBack}>
-            Danh sách dự án
+            {t("detail.backToList")}
           </Button>
-          <Box>
+          <Box sx={{ minWidth: 0 }}>
             <Typography variant="overline" color="text.secondary">
-              Quản lý dự án
+              {t("projects.title")}
             </Typography>
-            <Typography variant="h4">{project.code}</Typography>
-            <Typography color="text.secondary">{project.name}</Typography>
+            <Typography variant="h5" sx={{ fontWeight: 750, overflowWrap: "anywhere" }}>
+              {project.name}
+            </Typography>
+            <Typography color="text.secondary">
+              {[project.department, project.targetName].filter(Boolean).join(" · ")}
+            </Typography>
           </Box>
         </Stack>
         <Stack
@@ -346,13 +393,15 @@ export function ProjectDetailPage({
             size="small"
             options={projects}
             value={project}
-            getOptionLabel={(option) => `${option.code} · ${option.name}`}
+            getOptionLabel={projectOptionLabel}
             isOptionEqualToValue={(option, value) => option.id === value.id}
             filterOptions={(options, params) => {
               const query = params.inputValue.trim().toLowerCase();
               return query
                 ? options.filter((item) =>
-                    `${item.code} ${item.name} ${item.department}`.toLowerCase().includes(query),
+                    `${projectOptionLabel(item)} ${item.strategicMeasure}`
+                      .toLowerCase()
+                      .includes(query),
                   )
                 : options;
             }}
@@ -365,10 +414,10 @@ export function ProjectDetailPage({
               <li {...props} key={option.id}>
                 <Box>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                    {option.code} · {option.name}
+                    {option.name}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    {option.department || "Chưa có bộ phận"}
+                    {option.department || t("detail.noDepartment")}
                   </Typography>
                 </Box>
               </li>
@@ -376,49 +425,90 @@ export function ProjectDetailPage({
             renderInput={(params) => (
               <TextField
                 {...params}
-                label={`Dự án đang xem · ${projects.length} dự án`}
-                placeholder="Tìm theo mã hoặc tên"
+                label={t("detail.viewingProjectCount", { count: projects.length })}
+                placeholder={t("detail.searchProjectPlaceholder")}
               />
             )}
             sx={{ width: { xs: "100%", sm: 390 } }}
           />
-          {editing ? (
-            <Button
-              variant="contained"
-              startIcon={<DoneRounded />}
-              onClick={() => setEditing(false)}
-            >
-              Xong
-            </Button>
-          ) : (
-            <Button
-              variant="contained"
-              startIcon={<EditRounded />}
-              onClick={() => setEditing(true)}
-              sx={{ whiteSpace: "nowrap" }}
-            >
-              Chỉnh sửa
-            </Button>
+          {(tab === "info" || tab === "monthly") && (
+            <>
+              {(editing || saving || dirty || syncError) && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color={
+                    syncError
+                      ? "error"
+                      : saving
+                        ? "info"
+                        : dirty
+                          ? "warning"
+                          : "success"
+                  }
+                  icon={
+                    saving ? (
+                      <CircularProgress size={12} color="inherit" sx={{ ml: 0.75 }} />
+                    ) : !syncError && !dirty ? (
+                      <DoneRounded fontSize="small" />
+                    ) : undefined
+                  }
+                  label={
+                    syncError
+                      ? t("detail.saveError")
+                      : saving
+                        ? t("common.saving")
+                        : dirty
+                          ? t("detail.pendingSave")
+                          : t("common.saved")
+                  }
+                  sx={{ whiteSpace: "nowrap" }}
+                />
+              )}
+              {editing ? (
+                <Button
+                  variant="contained"
+                  startIcon={<DoneRounded />}
+                  onClick={() => setEditing(false)}
+                >
+                  {t("detail.done")}
+                </Button>
+              ) : (
+                <Button
+                  variant="contained"
+                  startIcon={<EditRounded />}
+                  onClick={() => setEditing(true)}
+                  sx={{ whiteSpace: "nowrap" }}
+                >
+                  {t("detail.edit")}
+                </Button>
+              )}
+            </>
           )}
         </Stack>
       </Stack>
       <Paper variant="outlined">
         <Tabs
           value={tab}
-          onChange={(_, value) => onSectionChange((["info", "monthly"] as const)[value])}
+          onChange={(_, nextSection: ProjectDetailSection) => {
+            if (nextSection === "charts") setEditing(false);
+            onSectionChange(nextSection);
+          }}
           variant="scrollable"
           scrollButtons="auto"
         >
-          <Tab label="Thông tin dự án" />
-          <Tab label="Dữ liệu 12 tháng" />
+          <Tab value="info" label={t("detail.tabInfo")} />
+          <Tab value="monthly" label={t("detail.tabMonthly")} />
+          {projectChartsVisible && <Tab value="charts" label={t("detail.tabCharts")} />}
+          <Tab value="documents" label={t("detail.tabDocuments")} />
         </Tabs>
       </Paper>
 
-      {tab === 0 && (
+      {tab === "info" && (
         <ProjectInformation
           editing={editing}
-          project={project}
-          state={state}
+          project={editing ? rawProject : project}
+          state={editing ? state : displayState}
           values={values}
           valueNotes={valueNotes}
           formulaExpressions={projectFormulaExpressions}
@@ -426,12 +516,14 @@ export function ProjectDetailPage({
           updateValue={updateValue}
           updateValueNotes={updateValueNotes}
           onManageFields={() => setManagingFields(true)}
+          onConfigureFormula={configureProjectFormula}
+          attachmentAction={fieldAttachment}
         />
       )}
-      {tab === 1 && (
+      {tab === "monthly" && (
         <MonthlyDataTable
           editing={editing}
-          state={state}
+          state={displayState}
           projectId={project.id}
           fields={fields}
           calculated={calculated}
@@ -442,10 +534,29 @@ export function ProjectDetailPage({
           summaryFormulaExpression={summaryFormulaExpression}
           updateMonthly={updateMonthly}
           onManageFields={openMonthlyFieldManager}
+          onStartEditingAndManage={() => {
+            setEditing(true);
+            openMonthlyFieldManager();
+          }}
           onConfigureFormula={configureMonthlyFormula}
           onRemoveField={(fieldId) => setMonthlyFieldVisibility(fieldId, false)}
+          attachmentCount={attachmentCount}
+          onOpenDocuments={setDocumentTarget}
         />
       )}
+      {projectChartsVisible && tab === "charts" && (
+        <ProjectChartsPanel state={displayState} project={project} updateState={updateState} />
+      )}
+      <ProjectDocuments
+        key={project.id}
+        projectId={project.id}
+        visible={tab === "documents"}
+        library={documentLibrary}
+        target={documentTarget}
+        onCloseTarget={() => setDocumentTarget(undefined)}
+        targetLabel={documentLinkLabel}
+        savePendingChanges={saveChanges}
+      />
       <ProjectFieldManagerDrawer
         open={managingFields}
         state={state}
@@ -455,7 +566,7 @@ export function ProjectDetailPage({
         onAdded={() => setEditing(true)}
         onConfigureFormula={configureProjectFormula}
       />
-      <MonthlyFieldManagerDrawer
+      <MonthlyFieldManagerDialog
         open={managingMonthlyFields}
         state={state}
         projectId={project.id}
@@ -464,12 +575,12 @@ export function ProjectDetailPage({
         onClose={() => setManagingMonthlyFields(false)}
         onConfigureFormula={configureMonthlyFormula}
       />
-      {quickFormulaFieldId && (
+      {quickFormulaCell && (
         <FormulaConfigPage
           quickEditor={{
             projectId: project.id,
-            fieldId: quickFormulaFieldId,
-            onClose: () => setQuickFormulaFieldId(undefined),
+            ...quickFormulaCell,
+            onClose: () => setQuickFormulaCell(undefined),
           }}
         />
       )}
@@ -488,6 +599,8 @@ function ProjectInformation({
   updateValue,
   updateValueNotes,
   onManageFields,
+  onConfigureFormula,
+  attachmentAction,
 }: {
   editing: boolean;
   project: ReturnType<typeof useKkv>["state"]["projects"][number];
@@ -502,7 +615,10 @@ function ProjectInformation({
     patch: Pick<NumericValue, "leftNote"> | Pick<NumericValue, "rightNote">,
   ) => void;
   onManageFields: () => void;
+  onConfigureFormula: (fieldId: string) => void;
+  attachmentAction: (fieldId: string, label: string) => ReactNode;
 }) {
+  const { t } = useI18n();
   const detailProjectFields = projectFieldsForProject(state, project.id);
   if (!editing)
     return (
@@ -513,106 +629,27 @@ function ProjectInformation({
         valueNotes={valueNotes}
         formulaExpressions={formulaExpressions}
         onManageFields={onManageFields}
+        attachmentAction={attachmentAction}
       />
     );
 
   return (
     <Stack spacing={2}>
-      <Card variant="outlined">
-        <CardContent>
-          <Typography variant="h6" gutterBottom>
-            Thông tin chung
-          </Typography>
-          <Grid container spacing={2}>
-            <Grid size={{ xs: 12, md: 4 }}>
-              <BufferedTextField
-                fullWidth
-                label="Tên dự án"
-                value={project.name}
-                onCommit={(value) => updateProject({ name: value })}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, md: 2 }}>
-              <TextField
-                select
-                fullWidth
-                label="Phân loại"
-                value={project.category}
-                onChange={(event) => updateProject({ category: event.target.value })}
-              >
-                {["ASSY改善", "SP改善", "成形改善", "省エネ", "材料改善", "LAYOUT"].map((item) => (
-                  <MenuItem key={item} value={item}>
-                    {item}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid size={{ xs: 12, md: 2 }}>
-              <BufferedTextField
-                fullWidth
-                label="Bộ phận"
-                value={project.department}
-                onCommit={(value) => updateProject({ department: value })}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, md: 2 }}>
-              <BufferedTextField
-                fullWidth
-                label="Người phụ trách"
-                value={project.owner}
-                onCommit={(value) => updateProject({ owner: value })}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, md: 2 }}>
-              <TextField
-                fullWidth
-                type="date"
-                label="Hạn hoàn thành"
-                value={project.deadline}
-                slotProps={{ inputLabel: { shrink: true } }}
-                onChange={(event) => updateProject({ deadline: event.target.value })}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, md: 4 }}>
-              <BufferedTextField
-                fullWidth
-                label="Sản phẩm/thiết bị áp dụng"
-                value={project.product}
-                onCommit={(value) => updateProject({ product: value })}
-              />
-            </Grid>
-            <Grid size={{ xs: 12, md: 4 }}>
-              <TextField
-                select
-                fullWidth
-                label="Tháng bắt đầu"
-                value={project.startMonth}
-                onChange={(event) => updateProject({ startMonth: Number(event.target.value) })}
-              >
-                {state.periods.map((period) => (
-                  <MenuItem key={period.month} value={period.month}>
-                    {period.label}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-          </Grid>
-        </CardContent>
-      </Card>
+      <ProjectInformationForm state={state} project={project} onChange={updateProject} />
       <Card variant="outlined">
         <CardContent>
           <Stack
             direction={{ xs: "column", sm: "row" }}
             sx={{ justifyContent: "space-between", alignItems: { sm: "center" }, gap: 1, mb: 2 }}
           >
-            <Typography variant="h6">Thông tin và chỉ tiêu của dự án</Typography>
+            <Typography variant="h6">{t("detail.projectFieldsHeading")}</Typography>
             <Button
               size="small"
               variant="outlined"
               startIcon={<AddRounded />}
               onClick={onManageFields}
             >
-              Quản lý chỉ tiêu
+              {t("detail.manageFields")}
             </Button>
           </Stack>
           <DynamicProjectFields
@@ -622,28 +659,11 @@ function ProjectInformation({
             formulaExpressions={formulaExpressions}
             onChange={updateValue}
             onNotesChange={updateValueNotes}
+            onConfigureFormula={onConfigureFormula}
+            attachmentAction={attachmentAction}
           />
         </CardContent>
       </Card>
-      <Grid container spacing={2}>
-        {(
-          [
-            ["Mô tả", "description"],
-            ["Lý do đặt mục tiêu", "targetReason"],
-            ["Ghi chú", "notes"],
-          ] as const
-        ).map(([label, key]) => (
-          <Grid key={key} size={{ xs: 12, md: 4 }}>
-            <Typography variant="subtitle2" gutterBottom>
-              {label}
-            </Typography>
-            <RichTextEditor
-              value={project[key]}
-              onChange={(value) => updateProject({ [key]: value })}
-            />
-          </Grid>
-        ))}
-      </Grid>
     </Stack>
   );
 }
@@ -655,6 +675,7 @@ function ProjectInformationView({
   valueNotes,
   formulaExpressions,
   onManageFields,
+  attachmentAction,
 }: {
   project: ReturnType<typeof useKkv>["state"]["projects"][number];
   state: ReturnType<typeof useKkv>["state"];
@@ -662,56 +683,38 @@ function ProjectInformationView({
   valueNotes: Record<string, Pick<NumericValue, "leftNote" | "rightNote">>;
   formulaExpressions: Record<string, string | undefined>;
   onManageFields: () => void;
+  attachmentAction: (fieldId: string, label: string) => ReactNode;
 }) {
+  const { t } = useI18n();
   const { formulaHoverProps, formulaHoverCard } = useFormulaHoverCard();
   const engine = useMemo(() => new FormulaEngine(state), [state]);
   const evaluationMonth = state.periods.at(-1)?.month ?? 12;
   const actualColumn = defaultMonthlyColumnId(state);
-  const startPeriod = state.periods.find((period) => period.month === project.startMonth);
-  const details = [
-    ["Tên dự án", project.name],
-    ["Phân loại", project.category],
-    ["Bộ phận", project.department],
-    ["Người phụ trách", project.owner],
-    ["Hạn hoàn thành", formatDate(project.deadline)],
-    ["Sản phẩm/thiết bị áp dụng", project.product],
-    ["Tháng bắt đầu", startPeriod?.label ?? `Tháng ${project.startMonth}`],
-  ] as const;
 
   return (
     <>
       <Stack spacing={2}>
-        <Card variant="outlined">
-          <CardContent>
-            <Typography variant="h6" sx={{ mb: 2 }}>
-              Thông tin chung
-            </Typography>
-            <Grid container spacing={2}>
-              {details.map(([label, value], index) => (
-                <DetailItem
-                  key={label}
-                  label={label}
-                  value={value}
-                  wide={index === 0 || index === 5}
-                />
-              ))}
-            </Grid>
-          </CardContent>
-        </Card>
+        <ProjectInformationForm state={state} project={project} readOnly />
         <Card variant="outlined">
           <CardContent>
             <Stack
               direction={{ xs: "column", sm: "row" }}
               sx={{ justifyContent: "space-between", alignItems: { sm: "center" }, gap: 1, mb: 2 }}
             >
-              <Typography variant="h6">Thông tin và chỉ tiêu của dự án</Typography>
+              <Typography
+                component="h2"
+                variant="h6"
+                sx={{ fontSize: "1.25rem", color: "text.primary", fontWeight: 750 }}
+              >
+                {t("detail.projectFieldsViewHeading")}
+              </Typography>
               <Button
                 size="small"
                 variant="outlined"
                 startIcon={<AddRounded />}
                 onClick={onManageFields}
               >
-                Quản lý chỉ tiêu
+                {t("detail.manageFields")}
               </Button>
             </Stack>
             <Grid container spacing={2}>
@@ -728,13 +731,20 @@ function ProjectInformationView({
                   <DetailItem
                     key={field.id}
                     label={field.label}
+                    action={attachmentAction(field.id, field.label)}
                     value={
-                      <FieldValueDisplay
-                        field={field}
-                        value={values[field.id]}
-                        notes={valueNotes[field.id]}
-                        strong
-                      />
+                      result.state === "Error" ? (
+                        <Typography variant="body2" color="error">
+                          {formulaErrorLabel(result.errorCode)}
+                        </Typography>
+                      ) : (
+                        <FieldValueDisplay
+                          field={field}
+                          value={values[field.id]}
+                          notes={valueNotes[field.id]}
+                          strong
+                        />
+                      )
                     }
                     wide={field.displayMode === "richText"}
                     valueProps={formulaHoverProps(() =>
@@ -753,26 +763,6 @@ function ProjectInformationView({
             </Grid>
           </CardContent>
         </Card>
-        <Grid container spacing={2}>
-          {(
-            [
-              ["Mô tả", "description"],
-              ["Lý do đặt mục tiêu", "targetReason"],
-              ["Ghi chú", "notes"],
-            ] as const
-          ).map(([label, key]) => (
-            <Grid key={key} size={{ xs: 12, lg: 4 }}>
-              <Card variant="outlined" sx={{ height: "100%" }}>
-                <CardContent>
-                  <Typography variant="h6" sx={{ mb: 1 }}>
-                    {label}
-                  </Typography>
-                  <RichTextEditor value={project[key]} onChange={() => undefined} readOnly />
-                </CardContent>
-              </Card>
-            </Grid>
-          ))}
-        </Grid>
       </Stack>
       {formulaHoverCard}
     </>
@@ -782,16 +772,19 @@ function ProjectInformationView({
 function DetailItem({
   label,
   value,
+  action,
   wide = false,
   valueProps,
   formula = false,
 }: {
   label: string;
   value: ReactNode;
+  action?: ReactNode;
   wide?: boolean;
   valueProps?: Record<string, unknown>;
   formula?: boolean;
 }) {
+  useI18n();
   return (
     <Grid size={{ xs: 12, sm: 6, md: wide ? 6 : 3 }}>
       <Box
@@ -806,14 +799,25 @@ function DetailItem({
           borderColor: "divider",
         }}
       >
-        <Typography variant="caption" color="text.secondary">
-          {label}
-        </Typography>
+        <Stack
+          direction="row"
+          sx={{ justifyContent: "space-between", alignItems: "center", gap: 0.5 }}
+        >
+          <Typography
+            variant="body2"
+            color="text.primary"
+            sx={{ minWidth: 0, fontWeight: 700, overflowWrap: "anywhere" }}
+          >
+            {label}
+          </Typography>
+          {action}
+        </Stack>
         <Box
           {...valueProps}
           sx={{
-            mt: 0.25,
+            mt: 0.5,
             typography: "body1",
+            "& .MuiTypography-body2": { fontSize: "inherit" },
             fontWeight: 650,
             overflowWrap: "anywhere",
             cursor: formula ? "help" : undefined,
@@ -826,11 +830,10 @@ function DetailItem({
   );
 }
 
-function formatDate(value: string) {
-  if (!value) return "—";
-  const [year, month, day] = value.split("-");
-  return year && month && day ? `${day}/${month}/${year}` : value;
-}
+const monthlyInputSelector =
+  'input:not([type="hidden"]):not([aria-hidden="true"]), textarea, [role="combobox"]';
+const isMonthlyInput = (target: EventTarget | null) =>
+  target instanceof Element && Boolean(target.closest(monthlyInputSelector));
 
 function MonthlyDataTable({
   editing,
@@ -843,8 +846,11 @@ function MonthlyDataTable({
   summaryFormulaExpression,
   updateMonthly,
   onManageFields,
+  onStartEditingAndManage,
   onConfigureFormula,
   onRemoveField,
+  attachmentCount,
+  onOpenDocuments,
 }: {
   editing: boolean;
   state: ReturnType<typeof useKkv>["state"];
@@ -870,25 +876,259 @@ function MonthlyDataTable({
     summaryColumnId: string,
     columnId: string,
   ) => string | undefined;
-  updateMonthly: (fieldId: string, month: number, columnId: string, value: unknown) => void;
+  updateMonthly: (edits: MonthlyEdit[]) => void;
   onManageFields: (fieldId?: string) => void;
-  onConfigureFormula: (fieldId: string) => void;
+  onStartEditingAndManage: () => void;
+  onConfigureFormula: (fieldId: string, columnId?: string, month?: number) => void;
   onRemoveField: (fieldId: string) => void;
+  attachmentCount: (target: ProjectDocumentTarget) => number;
+  onOpenDocuments: (target: DocumentAttachmentTarget) => void;
 }) {
-  const { formulaHoverProps, formulaHoverCard } = useFormulaHoverCard();
+  const { formulaHoverProps, formulaHoverCard, suppressFormulaHover } = useFormulaHoverCard();
+  const { showToast } = useToast();
+  const [panMode, setPanMode] = useState(false);
+  const selectingCells = editing && !panMode;
+  type Cell = { row: number; col: number };
+  const [selection, setSelection] = useState<{ start: Cell; end: Cell }>({
+    start: { row: 0, col: 0 },
+    end: { row: 0, col: 0 },
+  });
+  const [menu, setMenu] = useState<{ cell: Cell; left: number; top: number }>();
+  const [details, setDetails] = useState<{ cell: Cell; inputs: boolean }>();
+  const tableRef = useRef<HTMLTableElement>(null);
+  const dragStart = useRef<Cell | null>(null);
+  const hasAnchor = useRef(false);
+  const primaryCalendarField = useMemo(
+    () => state.fieldDefinitions.find((item) => item.scope === "calendar" && !item.deletedAt),
+    [state.fieldDefinitions],
+  );
+  const rows = fields.flatMap((field) =>
+    monthlyFieldColumns(state, projectId, field.id).map((column) => ({ field, column })),
+  );
+  const rowOrder = JSON.stringify(rows.map(({ field, column }) => [field.id, column.id]));
+  useEffect(() => {
+    setSelection({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
+    hasAnchor.current = false;
+    dragStart.current = null;
+    setMenu(undefined);
+    setDetails(undefined);
+  }, [rowOrder, editing]);
+  useEffect(() => {
+    setPanMode(false);
+  }, [editing, projectId]);
+  useEffect(() => {
+    const clearDrag = () => {
+      dragStart.current = null;
+    };
+    window.addEventListener("pointerup", clearDrag);
+    window.addEventListener("pointercancel", clearDrag);
+    return () => {
+      window.removeEventListener("pointerup", clearDrag);
+      window.removeEventListener("pointercancel", clearDrag);
+    };
+  }, []);
+  const rowIndexes = new Map(
+    rows.map(({ field, column }, index) => [JSON.stringify([field.id, column.id]), index]),
+  );
+  const active = rows[selection.end.row] ? selection.end : { row: 0, col: 0 };
+  const top = Math.min(selection.start.row, active.row);
+  const bottom = Math.min(Math.max(selection.start.row, active.row), rows.length - 1);
+  const left = Math.min(selection.start.col, active.col);
+  const right = Math.max(selection.start.col, active.col);
+
+  const cellData = ({ row, col }: Cell) => {
+    const { field, column } = rows[row];
+    const month = state.periods[col].month;
+    const expression = formulaExpression(field, month, column.id);
+    return {
+      field,
+      column,
+      month,
+      expression,
+      editable: editing && field.inputMode !== "fixed" && !expression,
+    };
+  };
+  const storedValues = new Map(
+    state.monthlyValues
+      .filter((item) => item.projectId === projectId && item.year === state.selectedYear)
+      .map((item) => [JSON.stringify([item.fieldId, item.columnId, item.month]), item.value]),
+  );
+  const editValue = (fieldId: string, columnId: string, month: number) =>
+    storedValues.get(JSON.stringify([fieldId, columnId, month])) ?? null;
+
+  const choose = (cell: Cell, extend = false) => {
+    hasAnchor.current = true;
+    setSelection((previous) => ({ start: extend ? previous.start : cell, end: cell }));
+  };
+  const focusCell = ({ row, col }: Cell, focusInput = false) =>
+    requestAnimationFrame(() => {
+      const cell = tableRef.current?.querySelector<HTMLElement>(
+        '[data-monthly-cell="' + row + ":" + col + '"]',
+      );
+      const input = focusInput ? cell?.querySelector<HTMLElement>(monthlyInputSelector) : null;
+      (input ?? cell)?.focus();
+    });
+  const openMenu = (cell: Cell, left: number, top: number) => {
+    if (
+      !editing ||
+      cell.row < Math.min(selection.start.row, active.row) ||
+      cell.row > bottom ||
+      cell.col < Math.min(selection.start.col, active.col) ||
+      cell.col > right
+    )
+      choose(cell);
+    setMenu({ cell, left, top });
+  };
+  const applyMatrix = (matrix: string[][], start: Cell) => {
+    const edits: MonthlyEdit[] = [];
+    let skipped = 0;
+    try {
+      matrix.forEach((values, row) =>
+        values.forEach((raw, col) => {
+          const cell = { row: start.row + row, col: start.col + col };
+          if (!rows[cell.row] || !state.periods[cell.col]) {
+            skipped++;
+            return;
+          }
+          const { field, column, month, editable } = cellData(cell);
+          if (!editable) {
+            skipped++;
+            return;
+          }
+          try {
+            edits.push({
+              fieldId: field.id,
+              columnId: column.id,
+              month,
+              value: parseMonthlyClipboardValue(raw, field),
+            });
+          } catch (error) {
+            throw new Error(
+              field.label + " · " + column.label + " · T" + month + ". " + (error as Error).message,
+            );
+          }
+        }),
+      );
+    } catch (error) {
+      showToast((error as Error).message, { severity: "error" });
+      return;
+    }
+    if (edits.length) updateMonthly(edits);
+    if (skipped)
+      showToast(translateUi("Bỏ qua ") + skipped + translateUi(" ô chỉ đọc hoặc nằm ngoài bảng."), { severity: "warning" });
+  };
+  const fillRight = () => {
+    const matrix = rows.slice(top, bottom + 1).map(({ field, column }) => {
+      const month = state.periods[left].month;
+      const result = calculated(field, month, column.id);
+      const value =
+        field.inputMode !== "fixed" && !formulaExpression(field, month, column.id)
+          ? editValue(field.id, column.id, month)
+          : result.value.kind === "scalar" && result.state !== "Error"
+            ? result.value.value
+            : null;
+      return Array.from({ length: right - left }, () => (value == null ? "" : String(value)));
+    });
+    applyMatrix(matrix, { row: top, col: left + 1 });
+  };
+  const handleKeys = (
+    event: KeyboardEvent<HTMLTableCellElement>,
+    cell: Cell,
+    showInput: boolean,
+  ) => {
+    if (!event.currentTarget.contains(event.target as Node)) return;
+    const inEditor = isMonthlyInput(event.target);
+    if (!inEditor && event.target !== event.currentTarget) return;
+    const arrow = {
+      ArrowUp: [-1, 0],
+      ArrowDown: [1, 0],
+      ArrowLeft: [0, -1],
+      ArrowRight: [0, 1],
+    }[event.key];
+    if (!inEditor && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+      event.preventDefault();
+      const rect = event.currentTarget.getBoundingClientRect();
+      openMenu(cell, rect.left, rect.bottom);
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing) return;
+    if (!editing && !arrow) return;
+    if (!inEditor && ["Backspace", "Delete"].includes(event.key)) {
+      event.preventDefault();
+      applyMatrix(
+        Array.from({ length: bottom - top + 1 }, () =>
+          Array.from({ length: right - left + 1 }, () => ""),
+        ),
+        { row: top, col: left },
+      );
+      return;
+    }
+    if (!inEditor && (event.key === "F2" || event.key === "Enter") && showInput) {
+      event.preventDefault();
+      focusCell(cell, true);
+      return;
+    }
+    if (inEditor && (event.target as HTMLElement).getAttribute("role") === "combobox") return;
+    const columnCount = state.periods.length;
+    let next: Cell | undefined;
+    if (event.key === "Tab") {
+      const index = cell.row * columnCount + cell.col + (event.shiftKey ? -1 : 1);
+      if (index >= 0 && index < rows.length * columnCount)
+        next = { row: Math.floor(index / columnCount), col: index % columnCount };
+    } else if (event.key === "Enter") {
+      next = { row: cell.row + (event.shiftKey ? -1 : 1), col: cell.col };
+    } else if (!inEditor && arrow) next = { row: cell.row + arrow[0], col: cell.col + arrow[1] };
+    if (!next) return;
+    event.preventDefault();
+    next.row = Math.max(0, Math.min(next.row, rows.length - 1));
+    next.col = Math.max(0, Math.min(next.col, columnCount - 1));
+    if (inEditor) (document.activeElement as HTMLElement | null)?.blur();
+    choose(next, !inEditor && event.shiftKey && Boolean(arrow));
+    focusCell(next, event.key === "Tab" || (inEditor && event.key === "Enter"));
+  };
+  const detailCell =
+    details && rows[details.cell.row] && state.periods[details.cell.col]
+      ? cellData(details.cell)
+      : undefined;
+  const detailResult =
+    detailCell && calculated(detailCell.field, detailCell.month, detailCell.column.id);
+  const detailContent =
+    detailCell &&
+    detailResult &&
+    buildFormulaHoverContent({
+      formula: detailCell.expression,
+      result: detailResult,
+      state,
+      projectId,
+      resultField: detailCell.field,
+    });
+  const menuCell =
+    menu && rows[menu.cell.row] && state.periods[menu.cell.col] ? cellData(menu.cell) : undefined;
+  const { t, monthLabel } = useI18n();
   const summaryColumns = [...state.summaryColumns]
     .filter((column) => column.enabled)
     .sort((first, second) => first.sortOrder - second.sortOrder);
   return (
     <>
       <TableWorkspace
-        title="Dữ liệu 12 tháng"
+        title={t("detail.tabMonthly")}
         subtitle={
-          editing
-            ? "Ô nền trắng có thể nhập; giữ chuột trên vùng trống rồi kéo để xem các tháng"
-            : "Kế hoạch, thực tế theo từng tháng và kết quả tổng hợp ở cuối bảng"
+          selectingCells ? t("detail.monthlyEditSubtitle") : t("detail.monthlyPanSubtitle")
         }
         height="calc(100vh - 250px)"
+        panMode={
+          editing
+            ? {
+                active: panMode,
+                onToggle: () => {
+                  dragStart.current = null;
+                  setPanMode((active) => !active);
+                },
+              }
+            : undefined
+        }
+        onPanStart={suppressFormulaHover}
+        panCellSelector={selectingCells ? "[data-monthly-cell]" : undefined}
         actions={
           editing ? (
             <Button
@@ -898,12 +1138,13 @@ function MonthlyDataTable({
               onClick={() => onManageFields()}
               sx={{ whiteSpace: "nowrap" }}
             >
-              Thêm / quản lý hàng
+              {t("detail.manageMonthlyRows")}
             </Button>
           ) : undefined
         }
       >
         <Table
+          ref={tableRef}
           stickyHeader
           size="small"
           sx={{
@@ -915,16 +1156,20 @@ function MonthlyDataTable({
           <TableHead>
             <TableRow>
               <TableCell sx={{ position: "sticky", left: 0, zIndex: 6, minWidth: 220 }}>
-                Chỉ tiêu
+                {t("detail.monthlyMetricCol")}
               </TableCell>
               <TableCell sx={{ position: "sticky", left: 220, zIndex: 6, minWidth: 112 }}>
-                Cột dữ liệu
+                {t("detail.monthlyDataCol")}
               </TableCell>
               {state.periods.map((period) => (
                 <TableCell key={period.month} align="center" sx={{ minWidth: 112 }}>
-                  T{period.month}
+                  {monthLabel(period.month)}
                   <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-                    {String(calendarValue(state, "workingDays", period.month) ?? "—")} ngày
+                    {String(
+                      calendarValue(state, primaryCalendarField?.id ?? "workingDays", period.month) ??
+                        "—",
+                    )}{" "}
+                    {primaryCalendarField?.suffix || t("detail.dayUnit")}
                   </Typography>
                 </TableCell>
               ))}
@@ -951,6 +1196,29 @@ function MonthlyDataTable({
             </TableRow>
           </TableHead>
           <TableBody>
+            {fields.length === 0 && (
+              <TableRow>
+                <TableCell
+                  colSpan={2 + state.periods.length + summaryColumns.length}
+                  sx={{ py: 6, textAlign: "center" }}
+                >
+                  <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                    {t("detail.emptyMonthlyTitle")}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>
+                    {t("detail.emptyMonthlyDesc")}
+                  </Typography>
+                  <Button
+                    variant="contained"
+                    size="small"
+                    startIcon={<AddRounded />}
+                    onClick={editing ? () => onManageFields() : onStartEditingAndManage}
+                  >
+                    {editing ? t("detail.manageMonthlyRows") : t("detail.enableEditAndAddRow")}
+                  </Button>
+                </TableCell>
+              </TableRow>
+            )}
             {fields.flatMap((field) => {
               const columns = monthlyFieldColumns(state, projectId, field.id);
               const hasFormula = monthlyFieldHasFormula(state, projectId, field.id);
@@ -977,19 +1245,19 @@ function MonthlyDataTable({
                       }}
                     >
                       <Typography variant="caption" color="primary">
-                        Dòng {field.rowIndex}
+                        {t("detail.rowIndex", { index: field.rowIndex })}
                       </Typography>
                       <Typography variant="body2" sx={{ fontWeight: 750 }}>
                         {field.label}
                       </Typography>
                       {editing && (
                         <Stack direction="row" sx={{ gap: 0.25, mt: 0.5 }}>
-                          <Tooltip title="Sửa tên, hậu tố, cột và vị trí hàng">
+                          <Tooltip title={translateUi("Sửa tên, hậu tố, cột và vị trí hàng")}>
                             <IconButton size="small" onClick={() => onManageFields(field.id)}>
                               <EditRounded fontSize="small" />
                             </IconButton>
                           </Tooltip>
-                          <Tooltip title="Cấu hình công thức cho hàng này">
+                          <Tooltip title={translateUi("Cấu hình công thức cho hàng này")}>
                             <IconButton
                               size="small"
                               color="primary"
@@ -998,13 +1266,9 @@ function MonthlyDataTable({
                               <FunctionsRounded fontSize="small" />
                             </IconButton>
                           </Tooltip>
-                          <Tooltip title="Xóa hàng khỏi dự án; dữ liệu đã nhập vẫn được giữ">
-                            <IconButton
-                              size="small"
-                              color="error"
-                              onClick={() => onRemoveField(field.id)}
-                            >
-                              <DeleteOutlineRounded fontSize="small" />
+                          <Tooltip title={translateUi("Ẩn hàng khỏi dự án")}>
+                            <IconButton size="small" onClick={() => onRemoveField(field.id)}>
+                              <VisibilityOffOutlined fontSize="small" />
                             </IconButton>
                           </Tooltip>
                         </Stack>
@@ -1014,10 +1278,10 @@ function MonthlyDataTable({
                           size="small"
                           label={
                             hasFormula || field.inputMode === "formula"
-                              ? "Tính tự động"
+                              ? translateUi("Tính tự động")
                               : field.inputMode === "fixed"
-                                ? "Giá trị cố định"
-                                : "Nhập liệu"
+                                ? translateUi("Giá trị cố định")
+                                : translateUi("Nhập liệu")
                           }
                           color={
                             hasFormula || field.inputMode === "formula" ? "secondary" : "default"
@@ -1042,49 +1306,193 @@ function MonthlyDataTable({
                   >
                     {column.label}
                   </TableCell>
-                  {state.periods.map((period) => {
+                  {state.periods.map((period, col) => {
                     const result = calculated(field, period.month, column.id);
                     const value = result.value.kind === "scalar" ? result.value.value : null;
                     const expression = formulaExpression(field, period.month, column.id);
                     const editable = editing && field.inputMode !== "fixed" && !expression;
+                    const row = rowIndexes.get(JSON.stringify([field.id, column.id]))!;
+                    const cell = { row, col };
+                    const inSelectedRange =
+                      editing &&
+                      (top !== bottom || left !== right) &&
+                      row >= top &&
+                      row <= bottom &&
+                      col >= left &&
+                      col <= right;
+                    const isActive = row === active.row && col === active.col;
+                    const showInput = editable && !panMode;
+                    const attachmentTarget = {
+                      fieldId: field.id,
+                      month: period.month,
+                      columnId: column.id,
+                      label: [field.label, column.label, translateMonth(period.month)].join(" · "),
+                    };
+                    const count = attachmentCount(attachmentTarget);
                     return (
                       <TableCell
                         key={period.month}
+                        data-monthly-cell={row + ":" + col}
+                        tabIndex={isActive ? 0 : -1}
+                        aria-label={field.label + ", " + column.label + ", " + translateMonth(period.month)}
                         align={field.semanticType === "Number" ? "right" : "left"}
-                        sx={{ bgcolor: editable ? "white" : "#F6F8F9" }}
+                        onKeyDown={(event) => handleKeys(event, cell, showInput)}
+                        onFocus={(event) => {
+                          if (!showInput || !event.currentTarget.contains(event.target)) return;
+                          if (
+                            isMonthlyInput(event.target) &&
+                            (!isActive || top !== bottom || left !== right)
+                          )
+                            choose(cell);
+                        }}
+                        onPointerDown={(event) => {
+                          if (!selectingCells || event.button !== 0) return;
+                          dragStart.current = null;
+                          if (!event.shiftKey) {
+                            if (
+                              isMonthlyInput(event.target) &&
+                              (top !== bottom || left !== right)
+                            )
+                              choose(cell);
+                            return;
+                          }
+                          event.stopPropagation();
+                          event.preventDefault();
+                          const anchor = hasAnchor.current ? selection.start : cell;
+                          choose(cell, hasAnchor.current);
+                          dragStart.current = anchor;
+                          event.currentTarget.focus();
+                        }}
+                        onClick={(event) => {
+                          if (!selectingCells || event.shiftKey || isMonthlyInput(event.target))
+                            return;
+                          choose(cell);
+                          event.currentTarget.focus();
+                        }}
+                        onPointerEnter={(event) => {
+                          if (selectingCells && dragStart.current && event.buttons === 1)
+                            setSelection({ start: dragStart.current, end: cell });
+                          else if (!event.buttons) dragStart.current = null;
+                        }}
+                        onPointerUp={(event) => {
+                          if (dragStart.current) event.currentTarget.focus();
+                          dragStart.current = null;
+                        }}
+                        onPointerCancel={() => {
+                          dragStart.current = null;
+                        }}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          openMenu(cell, event.clientX, event.clientY);
+                        }}
+                        onCopy={(event) => {
+                          if (!editing || isMonthlyInput(event.target)) return;
+                          event.preventDefault();
+                          const values = rows.slice(top, bottom + 1).map(({ field, column }) =>
+                            state.periods.slice(left, right + 1).map(({ month }) => {
+                              const result = calculated(field, month, column.id);
+                              if (
+                                field.inputMode === "fixed" ||
+                                formulaExpression(field, month, column.id)
+                              )
+                                return result.value.kind === "scalar" ? result.value.value : null;
+                              return editValue(field.id, column.id, month);
+                            }),
+                          );
+                          event.clipboardData.setData("text/plain", writeMonthlyClipboard(values));
+                        }}
+                        onPaste={(event) => {
+                          if (!editing || !event.clipboardData.types.includes("text/plain")) return;
+                          const source = event.clipboardData.getData("text/plain");
+                          const fromInput = isMonthlyInput(event.target);
+                          const isMultiCell = /[\t\r\n]/.test(source);
+                          const isFormattedNumber =
+                            field.semanticType === "Number" &&
+                            /[,.]/.test(source.trim()) &&
+                            (source.includes(",") || /\.\d{3}/.test(source));
+                          if (fromInput && !isMultiCell && !isFormattedNumber) return;
+                          event.preventDefault();
+                          if (fromInput && event.target instanceof HTMLElement) event.target.blur();
+                          try {
+                            applyMatrix(
+                              readMonthlyClipboard(source),
+                              fromInput ? cell : { row: top, col: left },
+                            );
+                          } catch (error) {
+                            showToast((error as Error).message, { severity: "error" });
+                          }
+                        }}
+                        sx={{
+                          bgcolor: inSelectedRange
+                            ? "action.selected"
+                            : editable
+                              ? "white"
+                              : "#F6F8F9",
+                          "&:focus": editing ? { outline: "none" } : undefined,
+                          userSelect: editing && !showInput ? "none" : undefined,
+                        }}
                       >
-                        {editable ? (
-                          <TypedFieldInput
-                            field={field}
-                            value={value}
-                            onCommit={(nextValue) =>
-                              updateMonthly(field.id, period.month, column.id, nextValue)
-                            }
-                            ariaLabel={`${field.label} ${column.label} tháng ${period.month}`}
-                            sx={{ width: fieldInputWidth(field) }}
-                          />
-                        ) : (
-                          <Box
-                            {...formulaHoverProps(() =>
-                              buildFormulaHoverContent({
-                                formula: expression,
-                                result,
-                                state,
-                                projectId,
-                                resultField: field,
-                              }),
-                            )}
-                            sx={expression ? { cursor: "help" } : undefined}
-                          >
-                            {result.state === "Error" ? (
-                              <Typography variant="body2" color="error">
-                                {formulaErrorLabel(result.errorCode)}
-                              </Typography>
-                            ) : (
-                              <FieldValueDisplay field={field} value={value} />
-                            )}
-                          </Box>
-                        )}
+                        <Stack
+                          direction="row"
+                          sx={{
+                            alignItems: "center",
+                            justifyContent:
+                              field.semanticType === "Number" ? "flex-end" : "flex-start",
+                            gap: 0.25,
+                          }}
+                        >
+                          {showInput ? (
+                            <TypedFieldInput
+                              field={field}
+                              value={editValue(field.id, column.id, period.month)}
+                              onCommit={(nextValue) =>
+                                updateMonthly([
+                                  {
+                                    fieldId: field.id,
+                                    month: period.month,
+                                    columnId: column.id,
+                                    value: nextValue,
+                                  },
+                                ])
+                              }
+                              ariaLabel={translateUi(`${field.label} ${column.label} tháng ${period.month}`)}
+                              sx={{ width: fieldInputWidth(field) }}
+                            />
+                          ) : (
+                            <Box
+                              {...formulaHoverProps(() =>
+                                buildFormulaHoverContent({
+                                  formula: expression,
+                                  result,
+                                  state,
+                                  projectId,
+                                  resultField: field,
+                                }),
+                              )}
+                              sx={expression && !panMode ? { cursor: "help" } : undefined}
+                            >
+                              {result.state === "Error" ? (
+                                <Typography variant="body2" color="error">
+                                  {formulaErrorLabel(result.errorCode)}
+                                </Typography>
+                              ) : (
+                                <FieldValueDisplay
+                                  field={field}
+                                  value={
+                                    editable ? editValue(field.id, column.id, period.month) : value
+                                  }
+                                />
+                              )}
+                            </Box>
+                          )}
+                          {count > 0 && (
+                            <ProjectDocumentButton
+                              count={count}
+                              label={attachmentTarget.label}
+                              onClick={() => onOpenDocuments(attachmentTarget)}
+                            />
+                          )}
+                        </Stack>
                       </TableCell>
                     );
                   })}
@@ -1092,6 +1500,11 @@ function MonthlyDataTable({
                     const result = summaryResult(field, summaryColumn.id, column.id);
                     const value = result?.value.kind === "scalar" ? result.value.value : null;
                     const expression = summaryFormulaExpression(field, summaryColumn.id, column.id);
+                    const unmappedMetric = !effectiveMonthlySummaryMetricId(
+                      state,
+                      projectId,
+                      field.id,
+                    );
                     return (
                       <TableCell
                         key={summaryColumn.id}
@@ -1107,6 +1520,17 @@ function MonthlyDataTable({
                           <Typography variant="body2" color="error">
                             {formulaErrorLabel(result.errorCode)}
                           </Typography>
+                        ) : unmappedMetric ? (
+                          <Tooltip title={translateUi("Hàng này chưa ánh xạ chỉ tiêu bảng tổng hợp. Mở Thêm / quản lý hàng để gán chỉ tiêu nếu muốn tính cột tổng hợp.")}>
+                            <Typography
+                              component="span"
+                              variant="body2"
+                              color="text.disabled"
+                              sx={{ cursor: "help" }}
+                            >
+                              —
+                            </Typography>
+                          </Tooltip>
                         ) : (
                           <Box
                             {...(result && expression
@@ -1135,6 +1559,98 @@ function MonthlyDataTable({
         </Table>
       </TableWorkspace>
       {formulaHoverCard}
+      <Menu
+        open={Boolean(menu && menuCell)}
+        anchorReference="anchorPosition"
+        anchorPosition={menu ? { left: menu.left, top: menu.top } : undefined}
+        onClose={() => setMenu(undefined)}
+      >
+        {menuCell && (
+          <MenuItem
+            onClick={() => {
+              onOpenDocuments({
+                fieldId: menuCell.field.id,
+                month: menuCell.month,
+                columnId: menuCell.column.id,
+                label: [menuCell.field.label, menuCell.column.label, translateMonth(menuCell.month)].join(
+                  " · ",
+                ),
+              });
+              setMenu(undefined);
+            }}
+          >{translateUi("Đính kèm tài liệu")}</MenuItem>
+        )}
+        {menuCell?.expression && [
+          <MenuItem
+            key="formula"
+            onClick={() => {
+              if (menu) setDetails({ cell: menu.cell, inputs: false });
+              setMenu(undefined);
+            }}
+          >{translateUi("Xem công thức")}</MenuItem>,
+          <MenuItem
+            key="inputs"
+            onClick={() => {
+              if (menu) setDetails({ cell: menu.cell, inputs: true });
+              setMenu(undefined);
+            }}
+          >{translateUi("Xem dữ liệu tham gia")}</MenuItem>,
+        ]}
+        {editing && menuCell && (
+          <MenuItem
+            onClick={() => {
+              onConfigureFormula(menuCell.field.id, menuCell.column.id, menuCell.month);
+              setMenu(undefined);
+            }}
+          >{translateUi("Cấu hình công thức")}</MenuItem>
+        )}
+        {editing && right > left && (
+          <MenuItem
+            onClick={() => {
+              fillRight();
+              setMenu(undefined);
+            }}
+          >{translateUi("Điền giá trị sang phải")}</MenuItem>
+        )}
+      </Menu>
+      <Dialog
+        open={Boolean(detailContent)}
+        onClose={() => setDetails(undefined)}
+        fullWidth
+        maxWidth="sm"
+      >
+        <DialogTitle>
+          {detailCell &&
+            [detailCell.field.label, detailCell.column.label, translateMonth(detailCell.month)].join(" · ")}
+        </DialogTitle>
+        <DialogContent dividers>
+          <Typography sx={{ overflowWrap: "anywhere" }}>{detailContent?.formula}</Typography>
+          {detailContent?.result !== undefined && (
+            <Typography sx={{ mt: 1 }}>{translateUi("Kết quả")} {detailContent.result}</Typography>
+          )}
+          {details?.inputs && (
+            <Stack spacing={1} sx={{ mt: 2 }}>
+              <Typography variant="subtitle2">{translateUi("Dữ liệu tham gia")}</Typography>
+              {detailContent?.inputs?.map((input) => (
+                <Box key={input.key}>
+                  <Typography>
+                    {input.label} · {input.value}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {input.context}
+                  </Typography>
+                </Box>
+              ))}
+              {!detailContent?.inputs?.length && (
+                <Typography color="text.secondary">{translateUi("Không có dữ liệu tham chiếu.")}</Typography>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDetails(undefined)}>{translateUi("Đóng")}</Button>
+        </DialogActions>
+      </Dialog>
     </>
   );
 }

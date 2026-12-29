@@ -2,8 +2,12 @@ import { useState, type MouseEvent } from "react";
 import { Box, Paper, Stack, Typography } from "@mui/material";
 import type { ChartDataSet } from "../../domain/chart-data";
 import type { ChartDefinition } from "../../domain/types";
+import { chartPointProps } from "./chart-point";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 interface PieChartProps {
+  onCategorySelect?: (key: string) => void;
   definition: ChartDefinition;
   data: ChartDataSet;
 }
@@ -98,7 +102,7 @@ function buildSlices(definition: ChartDefinition, data: ChartDataSet) {
   if (definition.groupRemainder !== false && remainder.length) {
     visible.push({
       key: "remainder",
-      label: `Khác (${remainder.length} dự án)`,
+      label: translateUi(`Khác (${remainder.length} ${definition.categoryAxis === "month" ? "tháng" : "dự án"})`),
       value: remainder.reduce((sum, item) => sum + item.value, 0),
     });
   }
@@ -118,15 +122,16 @@ function buildSlices(definition: ChartDefinition, data: ChartDataSet) {
   return { slices, total, prefix: series.prefix, suffix: series.suffix };
 }
 
-export function PieChart({ definition, data }: PieChartProps) {
+export function PieChart({ definition, data, onCategorySelect }: PieChartProps) {
+  useI18n();
   const [hover, setHover] = useState<HoverSlice | null>(null);
   const { slices, total, prefix, suffix } = buildSlices(definition, data);
   const width = 1000;
-  const height = 430;
+  const height = Math.max(430, 80 + slices.length * 38);
   const center = { x: 315, y: 210 };
   const outerRadius = 155;
   const innerRadius = definition.presentation === "donut" ? 91 : 0;
-  const gap = slices.length > 1 ? 0.012 : 0;
+  const baseGap = slices.length > 1 ? 0.012 : 0;
 
   const showHover = (event: MouseEvent<SVGPathElement>, slice: Slice) => {
     const svg = event.currentTarget.ownerSVGElement;
@@ -144,12 +149,14 @@ export function PieChart({ definition, data }: PieChartProps) {
     <Box sx={{ position: "relative", width: "100%" }} onMouseLeave={() => setHover(null)}>
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        role="img"
+        role={onCategorySelect ? "group" : "img"}
         aria-label={definition.name}
         style={{ display: "block", width: "100%", height: "auto", overflow: "visible" }}
       >
         {slices.map((slice) => {
           const active = hover?.key === slice.key;
+          const span = slice.endAngle - slice.startAngle;
+          const gap = Math.min(baseGap, span * 0.2);
           const path = slicePath(
             center.x,
             center.y,
@@ -173,6 +180,11 @@ export function PieChart({ definition, data }: PieChartProps) {
               onMouseEnter={(event) => showHover(event, slice)}
               onMouseMove={(event) => showHover(event, slice)}
               onMouseLeave={() => setHover(null)}
+              {...chartPointProps(
+                slice.key,
+                slice.label,
+                slice.key === "remainder" ? undefined : onCategorySelect,
+              )}
             />
           );
         })}
@@ -180,7 +192,7 @@ export function PieChart({ definition, data }: PieChartProps) {
         {definition.presentation === "donut" && total > 0 && (
           <g>
             <text x={center.x} y={center.y - 8} textAnchor="middle" fontSize="14" fill="#617379">
-              Tổng hiệu quả
+              {data.series[0]?.definition.label ? translateUi(`Tổng · ${data.series[0].definition.label}`) : translateUi("Tổng")}
             </text>
             <text
               x={center.x}
@@ -216,9 +228,7 @@ export function PieChart({ definition, data }: PieChartProps) {
         })}
 
         {!slices.length && (
-          <text x="500" y="215" textAnchor="middle" fontSize="16" fill="#617379">
-            Biểu đồ tròn chỉ hiển thị các giá trị lớn hơn 0
-          </text>
+          <text x="500" y="215" textAnchor="middle" fontSize="16" fill="#617379">{translateUi("Biểu đồ tròn chỉ hiển thị các giá trị lớn hơn 0")}</text>
         )}
       </svg>
 
@@ -246,17 +256,13 @@ export function PieChart({ definition, data }: PieChartProps) {
             </Typography>
           </Stack>
           <Stack direction="row" sx={{ justifyContent: "space-between", gap: 2, mt: 0.75 }}>
-            <Typography variant="caption" color="text.secondary">
-              Giá trị
-            </Typography>
+            <Typography variant="caption" color="text.secondary">{translateUi("Giá trị")}</Typography>
             <Typography variant="body2" sx={{ fontWeight: 800 }}>
               {fullNumber(hover.value, prefix, suffix)}
             </Typography>
           </Stack>
           <Stack direction="row" sx={{ justifyContent: "space-between", gap: 2 }}>
-            <Typography variant="caption" color="text.secondary">
-              Tỷ trọng
-            </Typography>
+            <Typography variant="caption" color="text.secondary">{translateUi("Tỷ trọng")}</Typography>
             <Typography variant="body2" sx={{ fontWeight: 800 }}>
               {hover.percent.toLocaleString("vi-VN", { maximumFractionDigits: 2 })}%
             </Typography>

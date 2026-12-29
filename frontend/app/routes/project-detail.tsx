@@ -4,7 +4,7 @@ import { ProjectManagementPage } from "../pages/ProjectManagementPage";
 import { useKkv } from "../context/kkv-context";
 import { projectsForYear } from "../domain/metadata";
 
-const sections = new Set<ProjectDetailSection>(["info", "monthly"]);
+const sections = new Set<ProjectDetailSection>(["info", "monthly", "charts", "documents"]);
 
 export default function ProjectDetailRoute() {
   const navigate = useNavigate();
@@ -42,6 +42,7 @@ export default function ProjectDetailRoute() {
     `/project-management/${nextProjectId}${nextSection === "info" ? "" : `/${nextSection}`}`;
   return (
     <ProjectDetailPage
+      key={`${state.selectedYear}:${projectId}`}
       projectId={projectId}
       section={activeSection}
       onSectionChange={(nextSection) => navigate(projectPath(projectId, nextSection))}

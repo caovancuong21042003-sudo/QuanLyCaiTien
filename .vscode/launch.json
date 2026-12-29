@@ -9,7 +9,7 @@
       "cwd": "${workspaceFolder}/frontend"
     },
     {
-      "name": "Backend: C# Debug (0.0.0.0:5095)",
+      "name": "Backend: C# Debug (0.0.0.0:5096)",
       "type": "coreclr",
       "request": "launch",
       "preLaunchTask": "Build backend",
@@ -20,7 +20,7 @@
       "justMyCode": true,
       "env": {
         "ASPNETCORE_ENVIRONMENT": "Development",
-        "ASPNETCORE_URLS": "http://0.0.0.0:5095"
+        "ASPNETCORE_URLS": "http://0.0.0.0:5096"
       }
     }
   ]

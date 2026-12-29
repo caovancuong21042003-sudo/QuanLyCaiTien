@@ -15,11 +15,13 @@ import SearchRounded from "@mui/icons-material/SearchRounded";
 import type { KkvState, ProjectFieldDefinition } from "../../domain/types";
 import {
   effectiveMonthlyField,
+  monthlyFieldVisible,
   monthlyFieldHasFormula,
   monthlyFieldColumns,
-  projectMonthlyFieldConfig,
 } from "../../domain/metadata";
 import { sourceLabel } from "./project-field-presets";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 interface ProjectFieldListProps {
   state: KkvState;
@@ -38,6 +40,7 @@ export function ProjectFieldList({
   onSelect,
   onVisibilityChange,
 }: ProjectFieldListProps) {
+  useI18n();
   const [query, setQuery] = useState("");
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
@@ -56,16 +59,13 @@ export function ProjectFieldList({
   return (
     <Stack spacing={1.5}>
       <Box>
-        <Typography variant="h6">Các trường theo tháng</Typography>
-        <Typography variant="body2" color="text.secondary">
-          Bật những trường dự án thực sự sử dụng, sau đó chọn để cấu hình.
-        </Typography>
+        <Typography variant="h6">{translateUi("Các trường theo tháng")}</Typography>
       </Box>
 
       <TextField
         size="small"
         value={query}
-        placeholder="Tìm theo tên trường"
+        placeholder={translateUi("Tìm theo tên trường")}
         onChange={(event) => setQuery(event.target.value)}
         slotProps={{
           input: {
@@ -89,9 +89,8 @@ export function ProjectFieldList({
         }}
       >
         {filteredFields.map((field) => {
-          const config = projectMonthlyFieldConfig(state, projectId, field.id);
           const effectiveField = effectiveMonthlyField(state, projectId, field);
-          const visible = config?.visible ?? true;
+          const visible = monthlyFieldVisible(state, projectId, field.id);
           const columns = monthlyFieldColumns(state, projectId, field.id);
           const hasConfiguredFormula = monthlyFieldHasFormula(state, projectId, field.id);
 
@@ -112,12 +111,13 @@ export function ProjectFieldList({
               <Switch
                 size="small"
                 checked={visible}
-                inputProps={{ "aria-label": `Hiển thị ${effectiveField.label}` }}
+                inputProps={{ "aria-label": translateUi(`Hiển thị ${effectiveField.label}`) }}
                 onClick={(event) => event.stopPropagation()}
                 onChange={(event) => onVisibilityChange(field, event.target.checked)}
               />
 
               <ListItemText
+                slotProps={{ secondary: { component: "div" } }}
                 primary={
                   <Typography variant="body2" sx={{ fontWeight: 750 }}>
                     {effectiveField.label}
@@ -128,14 +128,14 @@ export function ProjectFieldList({
                     <Chip
                       size="small"
                       variant="outlined"
-                      label={hasConfiguredFormula ? "Tính bằng công thức" : sourceLabel(field)}
+                      label={hasConfiguredFormula ? translateUi("Tính bằng công thức") : sourceLabel(field)}
                       color={hasConfiguredFormula ? "secondary" : "default"}
                     />
                     {columns.map((column) => (
                       <Chip key={column.id} size="small" label={column.label} />
                     ))}
                     {visible && columns.length === 0 && (
-                      <Chip size="small" color="warning" label="Chưa chọn cột" />
+                      <Chip size="small" color="warning" label={translateUi("Chưa chọn cột")} />
                     )}
                   </Stack>
                 }
@@ -146,7 +146,7 @@ export function ProjectFieldList({
 
         {!filteredFields.length && (
           <Box sx={{ p: 3, textAlign: "center" }}>
-            <Typography color="text.secondary">Không tìm thấy trường phù hợp.</Typography>
+            <Typography color="text.secondary">{translateUi("Không tìm thấy trường phù hợp.")}</Typography>
           </Box>
         )}
       </List>

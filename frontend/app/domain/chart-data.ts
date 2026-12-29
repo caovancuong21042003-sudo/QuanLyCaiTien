@@ -1,4 +1,8 @@
-import { FormulaEngine } from "../formula/formula-engine";
+import {
+  CalculationReader as FormulaEngine,
+  type CalculationSource,
+} from "../services/calculation-reader";
+import { translateMonth } from "../i18n/ui-translate";
 import type { ChartDefinition, ChartSeriesDefinition, KkvState, Project } from "./types";
 
 export interface ChartDataSeries {
@@ -21,10 +25,16 @@ function resultNumber(result: ReturnType<FormulaEngine["calculate"]>) {
   return Number.isFinite(value) ? value : null;
 }
 
-function fieldAffixes(state: KkvState, fieldId: string) {
-  const field =
-    state.fieldDefinitions.find((item) => item.id === fieldId) ??
-    state.monthlySummaryMetrics.find((item) => item.id === fieldId);
+function fieldAffixes(
+  state: KkvState,
+  fieldId: string,
+  preferMetric: boolean = false,
+) {
+  const field = preferMetric
+    ? (state.monthlySummaryMetrics.find((item) => item.id === fieldId) ??
+      state.fieldDefinitions.find((item) => item.id === fieldId))
+    : (state.fieldDefinitions.find((item) => item.id === fieldId) ??
+      state.monthlySummaryMetrics.find((item) => item.id === fieldId));
   return { prefix: field?.prefix, suffix: field?.suffix };
 }
 
@@ -53,21 +63,19 @@ export function buildChartData(
   state: KkvState,
   definition: ChartDefinition,
   scopedProjects: Project[],
+  source?: CalculationSource,
 ): ChartDataSet {
-  const engine = new FormulaEngine(state, {
-    filteredProjectIds: scopedProjects.map((project) => project.id),
-  });
+  const engine =
+    source ??
+    new FormulaEngine(state, {
+      filteredProjectIds: scopedProjects.map((project) => project.id),
+    });
 
   if (definition.categoryAxis === "project") {
-    const projectLabel = (project: Project) => {
-      if (definition.projectLabel === "name") return project.name;
-      if (definition.projectLabel === "codeAndName") return `${project.code} · ${project.name}`;
-      return project.code;
-    };
     const data: ChartDataSet = {
       categories: scopedProjects.map((project) => ({
         key: project.id,
-        label: projectLabel(project),
+        label: project.name,
       })),
       series: definition.series.map((series) => {
         let errorCount = 0;
@@ -107,6 +115,7 @@ export function buildChartData(
           ...fieldAffixes(
             state,
             series.sourceKind === "monthlyField" ? (series.fieldId ?? "") : (series.metricId ?? ""),
+            series.sourceKind !== "monthlyField",
           ),
           values,
           errorCount,
@@ -120,7 +129,7 @@ export function buildChartData(
   return {
     categories: state.periods.map((period) => ({
       key: `m:${period.month}`,
-      label: `T${period.month}`,
+      label: translateMonth(period.month),
     })),
     series: definition.series.map((series) => {
       let errorCount = 0;

@@ -82,7 +82,12 @@ export function typeCheck(ast: FormulaAst, fields: ProjectFieldDefinition[]): Fo
       ast.summaryKind === "column" &&
       (ast.projectScope === "all" || ast.projectScope === "filtered")
         ? "project"
-        : undefined;
+        : ast.summaryKind === "row" &&
+            Boolean(
+              ast.period && ["range", "selected", "even", "odd", "ytd"].includes(ast.period.kind),
+            )
+          ? "month"
+          : undefined;
     return withAxis(field.semanticType, axis);
   }
   if (ast.kind === "binary") {
@@ -135,7 +140,7 @@ export function typeCheck(ast: FormulaAst, fields: ProjectFieldDefinition[]): Fo
     const noType = semanticType(argumentTypes[2]);
     return withAxis(yesType === "Null" ? noType : yesType, axis);
   }
-  if (name === "IFERROR" || name === "COALESCE") {
+  if (name === "IFERROR") {
     const axis = commonAxis(argumentTypes);
     const resultType = argumentTypes.find((type) => semanticType(type) !== "Null") ?? "Null";
     return withAxis(semanticType(resultType), axis);

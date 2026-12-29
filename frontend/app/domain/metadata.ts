@@ -6,8 +6,9 @@ import type {
   ProjectMonthlyLayout,
   ProjectMonthlyFieldConfig,
 } from "./types";
-import { progressPercent } from "./field-behavior";
+import { numericDisplayPrecision, progressPercent } from "./field-behavior";
 import { isLibraryField, isProjectOwnedField, isSystemField } from "./field-ownership";
+import { translateUi } from "../i18n/ui-translate";
 
 type ProjectColumnItem = Pick<
   ProjectFieldDefinition,
@@ -80,7 +81,7 @@ export const projectFieldDefinitionsForProject = (state: KkvState, projectId: st
       const template = projectTemplateForProject(state, projectId);
       return Boolean(
         template?.projectFields?.some((item) => item.fieldId === field.id) ||
-        projectFieldConfig(state, projectId, field.id)?.visible,
+        projectFieldConfig(state, projectId, field.id) !== undefined,
       );
     })
     .sort((a, b) => a.sortOrder - b.sortOrder);
@@ -123,7 +124,7 @@ export function effectiveProjectField(
 
 export function effectiveProjectSummaryColumn(state: KkvState, projectId: string, fieldId: string) {
   const config = projectFieldConfig(state, projectId, fieldId);
-  if (config && Object.prototype.hasOwnProperty.call(config, "summaryProjectColumnId")) {
+  if (config && config.summaryProjectColumnId !== undefined) {
     return config.summaryProjectColumnId || undefined;
   }
   return (
@@ -153,16 +154,14 @@ export function projectFieldsForProject(state: KkvState, projectId: string) {
     });
 }
 
-export function projectFieldForSummaryColumn(
+export function projectFieldsForSummaryColumn(
   state: KkvState,
   projectId: string,
-  summaryProjectColumnId: string,
+  columnId: string,
 ) {
-  const field = projectFieldsForProject(state, projectId).find(
-    (candidate) =>
-      effectiveProjectSummaryColumn(state, projectId, candidate.id) === summaryProjectColumnId,
+  return projectFieldsForProject(state, projectId).filter(
+    (field) => effectiveProjectSummaryColumn(state, projectId, field.id) === columnId,
   );
-  return field;
 }
 
 export const monthlyFields = (state: KkvState) =>
@@ -180,8 +179,8 @@ export const monthlyFieldDefinitionsForProject = (state: KkvState, projectId: st
       const inherited = projectTemplateForProject(state, projectId)?.fields.some(
         (item) => item.fieldId === field.id,
       );
-      const explicitlyEnabled = projectMonthlyFieldConfig(state, projectId, field.id)?.visible;
-      return Boolean(inherited || explicitlyEnabled);
+      const hasConfig = projectMonthlyFieldConfig(state, projectId, field.id) !== undefined;
+      return Boolean(inherited || hasConfig);
     })
     .sort((a, b) => a.sortOrder - b.sortOrder);
 
@@ -292,7 +291,7 @@ export function effectiveMonthlySummaryMetricId(
   fieldId: string,
 ): string | undefined {
   const config = projectMonthlyFieldConfig(state, projectId, fieldId);
-  if (config && Object.prototype.hasOwnProperty.call(config, "summaryMetricId")) {
+  if (config && config.summaryMetricId !== undefined) {
     return config.summaryMetricId || undefined;
   }
   return (
@@ -306,6 +305,17 @@ export function monthlyFieldForSummaryMetric(state: KkvState, projectId: string,
   return monthlyFieldsForProject(state, projectId).find(
     (field) => effectiveMonthlySummaryMetricId(state, projectId, field.id) === metricId,
   );
+}
+
+export function monthlySummaryMetricSources(state: KkvState, projectId: string) {
+  return monthlyFieldDefinitionsForProject(state, projectId).flatMap((field) => {
+    const metricId = effectiveMonthlySummaryMetricId(state, projectId, field.id);
+    return metricId &&
+      monthlyFieldVisible(state, projectId, field.id) &&
+      monthlyFieldColumns(state, projectId, field.id).length > 0
+      ? [{ metricId, field: effectiveMonthlyField(state, projectId, field) }]
+      : [];
+  });
 }
 
 /** Adapter chỉ dành cho trình soạn công thức; metric không được lưu lẫn vào fieldDefinitions. */
@@ -353,25 +363,40 @@ export function effectiveMonthlyField(
 function monthlyFieldsBeforeLayout(state: KkvState, projectId: string): ProjectFieldDefinition[] {
   return monthlyFieldDefinitionsForProject(state, projectId)
     .filter((field) => {
-      const config = projectMonthlyFieldConfig(state, projectId, field.id);
       return (
-        config?.visible !== false && monthlyFieldColumns(state, projectId, field.id).length > 0
+        monthlyFieldVisible(state, projectId, field.id) &&
+        monthlyFieldColumns(state, projectId, field.id).length > 0
       );
     })
     .map((field) => effectiveMonthlyField(state, projectId, field))
     .sort((a, b) => a.rowIndex - b.rowIndex || a.sortOrder - b.sortOrder);
 }
 
+export function monthlyFieldVisible(state: KkvState, projectId: string, fieldId: string) {
+  return (
+    projectMonthlyFieldConfig(state, projectId, fieldId)?.visible ??
+    projectTemplateForProject(state, projectId)?.fields.find((item) => item.fieldId === fieldId)
+      ?.visible ??
+    true
+  );
+}
+
 /**
  * Trả bố cục hiệu lực. Dự án chưa tùy chỉnh được dựng trực tiếp từ mẫu/metadata hiện tại,
  * vì vậy các thay đổi của mẫu vẫn truyền xuống cho tới lần kéo thả đầu tiên.
  */
-export function monthlyLayoutForProject(state: KkvState, projectId: string): ProjectMonthlyLayout {
+export function monthlyLayoutForProject(
+  state: KkvState,
+  projectId: string,
+  keepHiddenPlacements = false,
+): ProjectMonthlyLayout {
   const fields = monthlyFieldsBeforeLayout(state, projectId);
   const visibleIds = new Set(fields.map((field) => field.id));
   const saved = state.projectMonthlyLayouts.find((layout) => layout.projectId === projectId);
   if (saved) {
-    const placements = saved.placements.filter((item) => visibleIds.has(item.fieldId));
+    const placements = saved.placements.filter(
+      (item) => keepHiddenPlacements || visibleIds.has(item.fieldId),
+    );
     const placedIds = new Set(placements.map((item) => item.fieldId));
     const rows = [...saved.rows].sort((a, b) => a.sortOrder - b.sortOrder);
     const fallbackRow = rows[0];
@@ -398,7 +423,9 @@ export function monthlyLayoutForProject(state: KkvState, projectId: string): Pro
     ? structuredClone(templateLayout.rows).sort((a, b) => a.sortOrder - b.sortOrder)
     : [];
   const placements = templateLayout
-    ? structuredClone(templateLayout.placements).filter((item) => visibleIds.has(item.fieldId))
+    ? structuredClone(templateLayout.placements).filter(
+        (item) => keepHiddenPlacements || visibleIds.has(item.fieldId),
+      )
     : [];
   const placedIds = new Set(placements.map((item) => item.fieldId));
 
@@ -470,18 +497,24 @@ export function monthlyFieldAllowsColumn(
 
 export function monthlyFieldHasFormula(state: KkvState, projectId: string, fieldId: string) {
   const field = fieldDefinitionForProject(state, projectId, fieldId);
-  return Boolean(
-    field?.inputMode === "formula" ||
-    field?.formula ||
-    field?.columnFormulas?.length ||
+  if (!field) return false;
+  const hasOverride =
     state.formulaOverrides.some(
       (override) =>
         override.fieldId === fieldId && (!override.projectId || override.projectId === projectId),
     ) ||
     state.projectFormulaOverrides.some(
       (override) => override.projectId === projectId && override.fieldId === fieldId,
-    ),
-  );
+    );
+  if (hasOverride) return true;
+  if (field.scope === "monthly") {
+    const columns = monthlyFieldColumns(state, projectId, fieldId);
+    if (columns.some((col) => Boolean(baseFormulaForProject(state, projectId, field, col.id))))
+      return true;
+  } else if (baseFormulaForProject(state, projectId, field, defaultMonthlyColumnId(state))) {
+    return true;
+  }
+  return field.inputMode === "formula";
 }
 
 export function richTextToPlainText(value: unknown): string {
@@ -518,7 +551,7 @@ export function formatFieldValue(
     return text ? (text.length > 80 ? `${text.slice(0, 77)}…` : text) : "—";
   }
   if (field.semanticType === "Boolean")
-    return value === true ? "Có" : value === false ? "Không" : "—";
+    return value === true ? translateUi("Có") : value === false ? translateUi("Không") : "—";
   if (field.semanticType === "Date") {
     const text = String(value);
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
@@ -526,8 +559,7 @@ export function formatFieldValue(
   }
   const numeric = typeof value === "number";
   const hasProjectDecoration = notes?.leftNote !== undefined || notes?.rightNote !== undefined;
-  const defaultPrecision = field.displayMode === "progress" ? 2 : 4;
-  const precision = Math.max(0, Math.min(10, field.displayPrecision ?? defaultPrecision));
+  const precision = numericDisplayPrecision(field);
   let formatted: string;
   if (field.displayMode === "progress" && numeric)
     formatted = `${new Intl.NumberFormat("vi-VN", {

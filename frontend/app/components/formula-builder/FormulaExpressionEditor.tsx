@@ -1,12 +1,23 @@
-import { forwardRef, useEffect, useImperativeHandle } from "react";
-import { Box, Paper, Typography } from "@mui/material";
+import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
+import { Box, Button, IconButton, Paper, Stack, Tooltip, Typography } from "@mui/material";
+import HelpOutlineRounded from "@mui/icons-material/HelpOutlineRounded";
+import ClearAllRounded from "@mui/icons-material/ClearAllRounded";
 import { Extension, Node, mergeAttributes, type JSONContent } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
-import { Plugin, TextSelection } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import type { DisplayToken } from "../../formula/ast-utils";
 import { formulaFunctionNames } from "../../formula/function-catalog";
+import { parseFormula } from "../../formula/parser";
+import {
+  FormulaReferenceDialog,
+  type ReferenceAst,
+  type ReferenceEditorContext,
+} from "./FormulaReferenceDialog";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 const functionNames = new Set(formulaFunctionNames());
 
@@ -134,6 +145,7 @@ interface FormulaExpressionEditorProps {
   tokens: DisplayToken[];
   revision: number;
   onChange: (value: { internal: string; business: string }) => void;
+  referenceContext?: ReferenceEditorContext;
 }
 
 export function tokenContent(tokens: DisplayToken[]) {
@@ -208,7 +220,30 @@ function expressionFromJson(json: JSONContent) {
 export const FormulaExpressionEditor = forwardRef<
   FormulaEditorHandle,
   FormulaExpressionEditorProps
->(function FormulaExpressionEditor({ tokens, revision, onChange }, ref) {
+>(function FormulaExpressionEditor({ tokens, revision, onChange, referenceContext }, ref) {
+  useI18n();
+  const [editingReference, setEditingReference] = useState<{
+    node: ProseMirrorNode;
+    position: number;
+    revision: number;
+    reference: ReferenceAst;
+  }>();
+  const editReference = (node: ProseMirrorNode, position: number) => {
+    if (!referenceContext || node.type.name !== "formulaReference") return false;
+    try {
+      const reference = parseFormula(expressionFromJson(node.toJSON()).internal);
+      if (
+        reference.kind !== "fieldReference" &&
+        reference.kind !== "metricReference" &&
+        reference.kind !== "summaryReference"
+      )
+        return false;
+      setEditingReference({ node, position, revision, reference });
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -225,10 +260,32 @@ export const FormulaExpressionEditor = forwardRef<
     content: tokenContent(tokens),
     immediatelyRender: false,
     editorProps: {
-      attributes: { "aria-label": "Biểu thức công thức", spellcheck: "false" },
+      attributes: { "aria-label": translateUi("Biểu thức công thức"), spellcheck: "false" },
+      handleDoubleClickOn(_view, _pos, node, nodePos, _event, direct) {
+        return direct && editReference(node, nodePos);
+      },
       handleKeyDown(view, event) {
         if (event.ctrlKey || event.metaKey || event.altKey) return false;
+        const selection = view.state.selection;
+        if (
+          event.key === "Enter" &&
+          selection instanceof NodeSelection &&
+          editReference(selection.node, selection.from)
+        )
+          return true;
         const { from, to, empty } = view.state.selection;
+
+        if (event.key === "End" && !event.shiftKey) {
+          const endPos = view.state.selection.$from.end();
+          if (from !== endPos || !empty) {
+            view.dispatch(
+              view.state.tr
+                .setSelection(TextSelection.create(view.state.doc, endPos))
+                .scrollIntoView(),
+            );
+            return true;
+          }
+        }
 
         if (
           (event.key === " " || event.key === "Tab") &&
@@ -236,14 +293,15 @@ export const FormulaExpressionEditor = forwardRef<
           view.state.selection.$from.parent.isTextblock
         ) {
           // Chỉ mở rộng tên hàm sau Space/Tab để không biến tiền tố `ROUND` thành ROUND()
-          // trong lúc người dùng vẫn đang gõ ROUNDUP hoặc ROUNDDOWN.
+          // trong lúc người dùng vẫn đang gõ ROUNDUP hoặc ROUNDDOWN; bỏ qua nếu đang trong chuỗi "...".
           const textBefore = view.state.selection.$from.parent.textBetween(
             0,
             view.state.selection.$from.parentOffset,
             undefined,
             "\ufffc",
           );
-          const match = textBefore.match(/([A-Za-z_][A-Za-z0-9_]*)$/);
+          const quoteCount = (textBefore.match(/"/g) ?? []).length;
+          const match = quoteCount % 2 === 0 ? textBefore.match(/([A-Za-z_][A-Za-z0-9_]*)$/) : null;
           const functionName = match?.[1].toUpperCase();
           if (functionName && functionNames.has(functionName)) {
             const start = from - match![1].length;
@@ -365,62 +423,164 @@ export const FormulaExpressionEditor = forwardRef<
   );
 
   return (
-    <Paper variant="outlined" sx={{ mt: 1.5, bgcolor: "#F7FAFA", overflow: "hidden" }}>
-      <Box sx={{ px: 1.75, py: 1, borderBottom: 1, borderColor: "divider", bgcolor: "#EDF4F4" }}>
-        <Typography variant="caption" color="text.secondary">
-          Gõ dấu ( để tự đóng ngoặc; hoặc gõ đúng tên hàm rồi nhấn phím cách hoặc Tab. Chọn hàm sẽ
-          chèn đủ ().
-        </Typography>
-      </Box>
-      <Box
-        sx={{
-          p: 1.75,
-          minHeight: 116,
-          cursor: "text",
-          overflowX: "auto",
-          "& .tiptap": {
-            minHeight: 82,
-            outline: 0,
-            fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace",
-            fontSize: "1rem",
-            lineHeight: 2.25,
-          },
-          "& .tiptap p": { m: 0 },
-          "& .formula-reference": {
-            display: "inline-block",
-            maxWidth: "100%",
+    <>
+      <Paper variant="outlined" sx={{ mt: 1.5, bgcolor: "#F7FAFA", overflow: "hidden" }}>
+        <Stack
+          direction="row"
+          sx={{
             px: 1,
-            py: 0.1,
-            mx: 0.25,
-            border: 1,
-            borderColor: "primary.main",
-            borderRadius: 5,
-            bgcolor: "white",
-            color: "primary.dark",
-            fontFamily: "Inter, sans-serif",
-            fontWeight: 650,
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            verticalAlign: "middle",
-          },
-          "& .ProseMirror-selectednode": { outline: "2px solid", outlineColor: "secondary.main" },
-          "& .formula-parenthesis-match": {
-            bgcolor: "secondary.light",
-            color: "secondary.contrastText",
-            borderRadius: 0.5,
-          },
-          "& .formula-parenthesis-error": {
-            bgcolor: "error.light",
-            color: "error.contrastText",
-            textDecoration: "underline wavy",
-            textDecorationColor: "error.main",
-          },
-        }}
-        onClick={() => editor?.chain().focus().run()}
-      >
-        <EditorContent editor={editor} />
-      </Box>
-    </Paper>
+            py: 0.5,
+            borderBottom: 1,
+            borderColor: "divider",
+            bgcolor: "#EDF4F4",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 0.5,
+            flexWrap: "wrap",
+          }}
+        >
+          <Stack direction="row" sx={{ gap: 0.5, alignItems: "center", flexWrap: "wrap" }}>
+            {[
+              { label: "+", insert: " + " },
+              { label: "−", insert: " - " },
+              { label: "×", insert: " * " },
+              { label: "÷", insert: " / " },
+              { label: "(", insert: "(" },
+              { label: ")", insert: ")" },
+            ].map((op) => (
+              <Button
+                key={op.label}
+                size="small"
+                variant="outlined"
+                color="inherit"
+                aria-label={`${translateUi("Nhấn để chèn toán tử")} ${op.label}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => editor?.chain().focus().insertContent(op.insert).run()}
+                sx={{
+                  minWidth: 30,
+                  height: 26,
+                  px: 0.75,
+                  py: 0,
+                  fontWeight: 700,
+                  bgcolor: "#FFFFFF",
+                  borderColor: "divider",
+                }}
+              >
+                {op.label}
+              </Button>
+            ))}
+          </Stack>
+          <Stack direction="row" sx={{ gap: 0.5, alignItems: "center" }}>
+            <Button
+              size="small"
+              color="inherit"
+              startIcon={<ClearAllRounded fontSize="small" />}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => editor?.chain().focus().clearContent(true).run()}
+              sx={{ height: 26, px: 1, fontSize: 12, color: "text.secondary" }}
+            >
+              {translateUi("Xóa trắng")}
+            </Button>
+            <Tooltip
+              arrow
+              title={
+                <Box sx={{ p: 0.25, lineHeight: 1.5 }}>
+                  <Typography variant="caption" sx={{ display: "block", fontWeight: 700 }}>
+                    {translateUi("Mẹo soạn công thức")}
+                  </Typography>
+                  <Typography variant="caption" sx={{ display: "block" }}>
+                    {translateUi("Gõ dấu ( để tự đóng ngoặc; hoặc gõ đúng tên hàm rồi nhấn phím cách hoặc Tab. Chọn hàm sẽ chèn đủ ().")}
+                  </Typography>
+                  <Typography variant="caption" sx={{ display: "block", mt: 0.25 }}>
+                    {translateUi("Bấm đúp vào tham chiếu để sửa. Chọn tham chiếu rồi nhấn Delete để xóa. Ctrl+Z để hoàn tác.")}
+                  </Typography>
+                </Box>
+              }
+            >
+              <IconButton
+                size="small"
+                aria-label={translateUi("Mẹo soạn công thức")}
+                sx={{ width: 26, height: 26, color: "text.secondary" }}
+              >
+                <HelpOutlineRounded fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          </Stack>
+        </Stack>
+        <Box
+          sx={{
+            p: 1.75,
+            minHeight: 116,
+            cursor: "text",
+            overflowX: "auto",
+            "& .tiptap": {
+              minHeight: 82,
+              outline: 0,
+              fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace",
+              fontSize: "1rem",
+              lineHeight: 2.25,
+            },
+            "& .tiptap p": { m: 0 },
+            "& .formula-reference": {
+              display: "inline-block",
+              maxWidth: "100%",
+              px: 1,
+              py: 0.1,
+              mx: 0.25,
+              border: 1,
+              borderColor: "primary.main",
+              borderRadius: 5,
+              bgcolor: "white",
+              color: "primary.dark",
+              fontFamily: "Inter, sans-serif",
+              fontWeight: 650,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              verticalAlign: "middle",
+            },
+            "& .ProseMirror-selectednode": { outline: "2px solid", outlineColor: "secondary.main" },
+            "& .formula-parenthesis-match": {
+              bgcolor: "secondary.light",
+              color: "secondary.contrastText",
+              borderRadius: 0.5,
+            },
+            "& .formula-parenthesis-error": {
+              bgcolor: "error.light",
+              color: "error.contrastText",
+              textDecoration: "underline wavy",
+              textDecorationColor: "error.main",
+            },
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) editor?.commands.focus();
+          }}
+        >
+          <EditorContent editor={editor} />
+        </Box>
+      </Paper>
+      {referenceContext && editingReference && editingReference.revision === revision && (
+        <FormulaReferenceDialog
+          reference={editingReference.reference}
+          context={referenceContext}
+          onCancel={() => {
+            setEditingReference(undefined);
+            editor?.commands.focus();
+          }}
+          onSave={(token) => {
+            const { position, node } = editingReference;
+            const replacement = tokenContent([token]).content[0].content[0];
+            if (editor?.state.doc.nodeAt(position)?.eq(node) && replacement) {
+              editor
+                .chain()
+                .focus()
+                .insertContentAt({ from: position, to: position + node.nodeSize }, replacement)
+                .run();
+            }
+            setEditingReference(undefined);
+          }}
+        />
+      )}
+    </>
   );
 });

@@ -17,6 +17,7 @@ import { evaluateAst } from "./evaluator";
 import { resolvePeriod } from "./period-resolver";
 import { typeCheck } from "./type-checker";
 import { astToBusinessExpression } from "./ast-utils";
+import { calculationKey, serverCalculationsFor, needsServerCalculations } from "../services/calculation-cache";
 import {
   baseFormulaForProject,
   defaultMonthlyColumnId,
@@ -91,6 +92,11 @@ export class FormulaEngine {
     columnId?: string,
   ): CalculationResult {
     const resolvedColumnId = columnId ?? defaultMonthlyColumnId(this.state);
+    const server = serverCalculationsFor(this.state, this.context.filteredProjectIds)?.[
+      `metric|${projectId}|${metricId}|${year}|${month}|${resolvedColumnId}`
+    ];
+    if (server) return server;
+    if (needsServerCalculations(this.state)) return valueResult(scalar(null));
     return this.resolveMetricReference(
       projectId,
       { kind: "metricReference", metricId, period: { kind: "current" } },
@@ -305,6 +311,13 @@ export class FormulaEngine {
     month: number,
     columnId: string,
   ): CalculationResult {
+    // Bản nháp trong editor tạo snapshot khác, nên tự dùng evaluator cục bộ để xem thử.
+    // Snapshot đã đồng bộ có kết quả do backend tính, gồm cả trace phụ thuộc.
+    const serverResult = serverCalculationsFor(this.state, this.context.filteredProjectIds)?.[
+      calculationKey(projectId, fieldId, year, month, columnId)
+    ];
+    if (serverResult) return serverResult;
+    if (needsServerCalculations(this.state)) return valueResult(scalar(null));
     const key = `${projectId}|${fieldId}|${year}|${month}|${columnId}`;
     // Tập active phát hiện vòng lặp đệ quy; cache tránh tính lại dependency dùng chung.
     const cached = this.graph.get<CalculationResult>(key);
@@ -428,6 +441,9 @@ export class FormulaEngine {
     columnId: string,
   ): CalculationResult {
     const key = `summary-column|${projectId}|${summaryColumnId}|${metricId}|${year}|${columnId}`;
+    const server = serverCalculationsFor(this.state, this.context.filteredProjectIds)?.[key];
+    if (server) return server;
+    if (needsServerCalculations(this.state)) return valueResult(scalar(null));
     const cached = this.graph.get<CalculationResult>(key);
     if (cached) return cached;
     if (!this.graph.enter(key)) return errorResult("CircularDependency");
@@ -475,6 +491,9 @@ export class FormulaEngine {
     columnId: string,
   ): CalculationResult {
     const key = `summary-row-month|${summaryRowId}|${metricId}|${year}|${month}|${columnId}`;
+    const server = serverCalculationsFor(this.state, this.context.filteredProjectIds)?.[key];
+    if (server) return server;
+    if (needsServerCalculations(this.state)) return valueResult(scalar(null));
     const cached = this.graph.get<CalculationResult>(key);
     if (cached) return cached;
     if (!this.graph.enter(key)) return errorResult("CircularDependency");
@@ -507,6 +526,9 @@ export class FormulaEngine {
     columnId: string,
   ): CalculationResult {
     const key = `summary-row-column|${summaryRowId}|${summaryColumnId}|${metricId}|${year}|${columnId}`;
+    const server = serverCalculationsFor(this.state, this.context.filteredProjectIds)?.[key];
+    if (server) return server;
+    if (needsServerCalculations(this.state)) return valueResult(scalar(null));
     const cached = this.graph.get<CalculationResult>(key);
     if (cached) return cached;
     if (!this.graph.enter(key)) return errorResult("CircularDependency");
@@ -590,14 +612,7 @@ export class FormulaEngine {
     currentColumn: string,
   ): CalculationResult {
     if (reference.summaryKind === "row")
-      return this.calculateSummaryRowAtMonthNode(
-        projectId,
-        reference.summaryId,
-        reference.metricId,
-        year,
-        month,
-        reference.columnId || currentColumn,
-      );
+      return this.resolveSummaryRowPeriod(projectId, reference, year, month, currentColumn);
     if (reference.projectScope === "all" || reference.projectScope === "filtered")
       return this.summaryColumnSeries(reference, year);
     return this.calculateSummaryColumnNode(
@@ -616,6 +631,15 @@ export class FormulaEngine {
     currentSummaryColumnId: string,
     currentColumn: string,
   ): CalculationResult {
+    if (reference.summaryKind === "row" && reference.period) {
+      const summaryColumn = this.state.summaryColumns.find(
+        (item) => item.id === currentSummaryColumnId,
+      );
+      const contextMonth = summaryColumn?.months.length
+        ? Math.max(...summaryColumn.months)
+        : (this.state.periods.at(-1)?.month ?? 12);
+      return this.resolveSummaryRowPeriod(projectId, reference, year, contextMonth, currentColumn);
+    }
     if (reference.summaryKind === "row")
       return this.calculateSummaryRowAtSummaryColumnNode(
         projectId,
@@ -633,6 +657,81 @@ export class FormulaEngine {
       reference.metricId,
       year,
       reference.columnId || currentColumn,
+    );
+  }
+
+  private resolveSummaryRowPeriod(
+    projectId: string,
+    reference: Extract<FormulaAst, { kind: "summaryReference" }>,
+    year: number,
+    currentMonth: number,
+    currentColumn: string,
+  ): CalculationResult {
+    const metric = this.state.monthlySummaryMetrics.find((item) => item.id === reference.metricId);
+    if (!metric) return errorResult("MissingField");
+    const summaryRow = this.state.summaryRows.find((item) => item.id === reference.summaryId);
+    const field = summaryMetricAsField(metric);
+    const columnId = reference.columnId || currentColumn;
+    const withSummaryTrace = (result: CalculationResult, resolvedMonth: number) => {
+      const rootTrace = {
+        ...this.trace(
+          field,
+          result.value.kind === "scalar" ? result.value.value : null,
+          resolvedMonth,
+          columnId,
+          undefined,
+          0,
+        ),
+        label: `${summaryRow?.label ?? reference.summaryId} · ${field.label}`,
+      };
+      return {
+        ...result,
+        trace: this.traceWithNested(rootTrace, result.trace),
+      };
+    };
+    const resolution = resolvePeriod(reference.period, currentMonth);
+    if (resolution.outOfRange) {
+      const resolvedMonth = resolution.months[0] ?? currentMonth;
+      return withSummaryTrace(
+        valueResult(scalar(metric.semanticType === "Number" ? 0 : null), metric.semanticType),
+        resolvedMonth,
+      );
+    }
+    const results = resolution.months.map((resolvedMonth) => ({
+      month: resolvedMonth,
+      result: withSummaryTrace(
+        this.calculateSummaryRowAtMonthNode(
+          projectId,
+          reference.summaryId,
+          reference.metricId,
+          year,
+          resolvedMonth,
+          columnId,
+        ),
+        resolvedMonth,
+      ),
+    }));
+    const failed = results.find((item) => item.result.state === "Error");
+    if (failed) return failed.result;
+    const multi =
+      resolution.months.length > 1 ||
+      Boolean(
+        reference.period &&
+        ["range", "selected", "even", "odd", "ytd"].includes(reference.period.kind),
+      );
+    if (!multi) return results[0].result;
+    return valueResult(
+      series(
+        "month",
+        Object.fromEntries(
+          results.map(({ month: resolvedMonth, result }) => [
+            monthSeriesKey(resolvedMonth),
+            result.value.kind === "scalar" ? result.value.value : null,
+          ]),
+        ),
+      ),
+      metric.semanticType,
+      results.flatMap(({ result }) => result.trace),
     );
   }
 
@@ -831,7 +930,8 @@ export class FormulaEngine {
       };
     }
     const resolution = resolvePeriod(reference.period, currentMonth);
-    if (resolution.outOfRange) return errorResult("OutOfPeriodRange", field.semanticType);
+    if (resolution.outOfRange)
+      return valueResult(scalar(field.semanticType === "Number" ? 0 : null), field.semanticType);
     const column = reference.columnId ?? currentColumn;
     const results = resolution.months.map((month) => ({
       month,

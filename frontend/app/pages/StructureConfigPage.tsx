@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   Alert,
   Box,
@@ -29,7 +29,7 @@ import {
 import AddRounded from "@mui/icons-material/AddRounded";
 import DeleteOutlineRounded from "@mui/icons-material/DeleteOutlineRounded";
 import EditOutlined from "@mui/icons-material/EditOutlined";
-import { useKkv } from "../context/kkv-context";
+import { useKkv, usePageState } from "../context/kkv-context";
 import type {
   ColumnGroupDefinition,
   MonthlyColumnDefinition,
@@ -39,17 +39,22 @@ import type { FormulaAst } from "../formula/ast";
 import { createClientId } from "../utils/id";
 import { createTechnicalCode } from "../utils/technical-code";
 import { ConfigTemplatesTab } from "../components/project-field-config/ConfigTemplatesTab";
+import { ProjectInformationConfigTab } from "../components/project-field-config/ProjectInformationConfigTab";
 import { MonthlySummaryMetricsTab } from "../components/project-field-config/MonthlySummaryMetricsTab";
+import { LocalizationConfigTab } from "../components/project-field-config/LocalizationConfigTab";
+import { useI18n } from "../i18n/i18n-context";
 import {
   ProjectFieldOrderEditor,
   type ProjectFieldRootOrderItem,
 } from "../components/project-field-config/ProjectFieldOrderEditor";
 import { calendarFields } from "../domain/metadata";
 import { TypedFieldInput } from "../components/dynamic-fields/TypedFieldInput";
+import { translateUi } from "../i18n/ui-translate";
 
 export function StructureConfigPage() {
-  const { state, updateState } = useKkv();
-  const [tab, setTab] = useState(0);
+  const { state, updateState, monthlySummaryMetricProjectCounts } = useKkv();
+  const { t } = useI18n();
+  const [tab, setTab] = usePageState("structure:tab", 0);
   const [summaryColumnDraft, setSummaryColumnDraft] =
     useState<SummaryProjectColumnDefinition | null>(null);
   const [deleteSummaryColumn, setDeleteSummaryColumn] =
@@ -106,11 +111,11 @@ export function StructureConfigPage() {
   const saveSummaryColumn = () => {
     if (!summaryColumnDraft) return;
     if (!summaryColumnDraft.label.trim()) {
-      setSummaryColumnError("Tên cột không được để trống.");
+      setSummaryColumnError(translateUi("Tên cột không được để trống."));
       return;
     }
     if (summaryColumnDraft.columnType === "child" && !summaryColumnDraft.parentId) {
-      setSummaryColumnError("Cột con phải thuộc một nhóm cha.");
+      setSummaryColumnError(translateUi("Cột con phải thuộc một nhóm cha."));
       return;
     }
     const existingCodes = state.summaryProjectColumns
@@ -163,7 +168,7 @@ export function StructureConfigPage() {
   const saveGroup = () => {
     if (!groupDraft) return;
     if (!groupDraft.label.trim()) {
-      setGroupError("Tên hiển thị không được để trống.");
+      setGroupError(translateUi("Tên hiển thị không được để trống."));
       return;
     }
     const existingCodes = state.columnGroups
@@ -173,7 +178,7 @@ export function StructureConfigPage() {
       ? groupDraft.code
       : createTechnicalCode(groupDraft.label, existingCodes, groupDraft.code);
     if (existingCodes.some((item) => item.toLowerCase() === code.toLowerCase())) {
-      setGroupError("Mã kỹ thuật của nhóm cha đã tồn tại.");
+      setGroupError(translateUi("Mã kỹ thuật của nhóm cha đã tồn tại."));
       return;
     }
     const saved = { ...groupDraft, code, label: groupDraft.label.trim() };
@@ -190,7 +195,7 @@ export function StructureConfigPage() {
   const saveColumn = () => {
     if (!columnDraft) return;
     if (!columnDraft.label.trim()) {
-      setColumnError("Tên hiển thị không được để trống.");
+      setColumnError(translateUi("Tên hiển thị không được để trống."));
       return;
     }
     const existingCodes = state.monthlyColumns
@@ -200,7 +205,7 @@ export function StructureConfigPage() {
       ? columnDraft.code
       : createTechnicalCode(columnDraft.label, existingCodes, columnDraft.code);
     if (existingCodes.some((item) => item.toLowerCase() === code.toLowerCase())) {
-      setColumnError("Mã kỹ thuật của cột tháng đã tồn tại.");
+      setColumnError(translateUi("Mã kỹ thuật của cột tháng đã tồn tại."));
       return;
     }
     const saved = { ...columnDraft, code, label: columnDraft.label.trim() };
@@ -221,7 +226,7 @@ export function StructureConfigPage() {
         sx={{ justifyContent: "space-between", gap: 1 }}
       >
         <Box>
-          <Typography variant="h4">Cấu hình dữ liệu</Typography>
+          <Typography variant="h4">{t("structure.title")}</Typography>
         </Box>
       </Stack>
       <Card variant="outlined">
@@ -231,12 +236,20 @@ export function StructureConfigPage() {
           variant="scrollable"
           scrollButtons="auto"
         >
-          <Tab label={`Mẫu cấu hình (${state.projectFieldTemplates.length})`} />
-          <Tab label={`Cột thông tin tổng hợp (${state.summaryProjectColumns.length})`} />
-          <Tab label={`Chỉ tiêu bảng tổng hợp (${state.monthlySummaryMetrics.length})`} />
-          <Tab label={`Nhóm cột tổng hợp (${state.columnGroups.length})`} />
-          <Tab label={`Cột tháng (${state.monthlyColumns.length})`} />
-          <Tab label="Lịch làm việc" />
+          <Tab label={t("structure.tabTemplates", { count: state.projectFieldTemplates.length })} />
+          <Tab
+            label={t("structure.tabSummaryProjectCols", {
+              count: state.summaryProjectColumns.length,
+            })}
+          />
+          <Tab
+            label={t("structure.tabSummaryMetrics", { count: state.monthlySummaryMetrics.length })}
+          />
+          <Tab label={t("structure.tabGroups", { count: state.columnGroups.length })} />
+          <Tab label={t("structure.tabMonthlyCols", { count: state.monthlyColumns.length })} />
+          <Tab label={t("structure.tabCalendar")} />
+          <Tab label={t("structure.tabProjectInfo")} />
+          <Tab label={t("structure.tabLocalization")} />
         </Tabs>
         <CardContent>
           {tab === 0 && <ConfigTemplatesTab state={state} updateState={updateState} />}
@@ -254,7 +267,13 @@ export function StructureConfigPage() {
               onReorderChildren={reorderSummaryGroupColumns}
             />
           )}
-          {tab === 2 && <MonthlySummaryMetricsTab state={state} updateState={updateState} />}
+          {tab === 2 && (
+            <MonthlySummaryMetricsTab
+              state={state}
+              updateState={updateState}
+              projectCounts={monthlySummaryMetricProjectCounts}
+            />
+          )}
           {tab === 3 && (
             <GroupsTab
               state={state}
@@ -294,11 +313,13 @@ export function StructureConfigPage() {
             />
           )}
           {tab === 5 && <CalendarTab state={state} updateState={updateState} />}
+          {tab === 6 && <ProjectInformationConfigTab state={state} updateState={updateState} />}
+          {tab === 7 && <LocalizationConfigTab state={state} />}
         </CardContent>
       </Card>
 
       <SimpleMetadataDialog
-        title="nhóm cột tổng hợp"
+        title={translateUi("nhóm cột tổng hợp")}
         draft={groupDraft}
         error={groupError}
         existingCodes={state.columnGroups
@@ -312,7 +333,7 @@ export function StructureConfigPage() {
         onSave={saveGroup}
       />
       <SimpleMetadataDialog
-        title="cột tháng"
+        title={translateUi("cột tháng")}
         draft={columnDraft}
         error={columnError}
         existingCodes={state.monthlyColumns
@@ -344,18 +365,13 @@ export function StructureConfigPage() {
         onClose={() => setDeleteSummaryColumn(null)}
         maxWidth="xs"
       >
-        <DialogTitle>Xóa cột thông tin tổng hợp?</DialogTitle>
+        <DialogTitle>{translateUi("Xóa cột thông tin tổng hợp?")}</DialogTitle>
         <DialogContent>
-          <Typography>
-            Cột “{deleteSummaryColumn?.label}” sẽ bị xóa khỏi bảng tổng hợp. Chỉ tiêu và dữ liệu của
-            từng dự án vẫn được giữ nguyên.
-          </Typography>
+          <Typography>{translateUi("Cột “")}{deleteSummaryColumn?.label}{translateUi("” sẽ bị xóa khỏi bảng tổng hợp. Chỉ tiêu và dữ liệu của từng dự án vẫn được giữ nguyên.")}</Typography>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDeleteSummaryColumn(null)}>Hủy</Button>
-          <Button color="error" variant="contained" onClick={confirmDeleteSummaryColumn}>
-            Xóa cột
-          </Button>
+          <Button onClick={() => setDeleteSummaryColumn(null)}>{translateUi("Hủy")}</Button>
+          <Button color="error" variant="contained" onClick={confirmDeleteSummaryColumn}>{translateUi("Xóa cột")}</Button>
         </DialogActions>
       </Dialog>
     </Stack>
@@ -382,22 +398,16 @@ function SummaryProjectColumnsTab({
   onReorderRoot: (items: ProjectFieldRootOrderItem[]) => void;
   onReorderChildren: (groupId: string, columnIds: string[]) => void;
 }) {
+  useI18n();
   return (
     <Stack spacing={2}>
-      <Alert severity="info">
-        Đây chỉ là các vị trí hiển thị chung trên bảng tổng hợp. Cột không lưu giá trị và không xuất
-        hiện trong Trình tạo công thức; mỗi dự án tự gán chỉ tiêu của mình vào một cột phù hợp.
-      </Alert>
+      <Alert severity="info">{translateUi("Đây chỉ là các vị trí hiển thị chung trên bảng tổng hợp. Cột không lưu giá trị và không xuất hiện trong Trình tạo công thức; mỗi dự án tự gán chỉ tiêu của mình vào một cột phù hợp.")}</Alert>
       <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
         <Box>
-          <Typography variant="h6">Bố cục thông tin tổng hợp</Typography>
-          <Typography variant="body2" color="text.secondary">
-            Sắp xếp theo nhóm cha, sau đó gán chỉ tiêu tại màn Quản lý dự án.
-          </Typography>
+          <Typography variant="h6">{translateUi("Bố cục thông tin tổng hợp")}</Typography>
+          <Typography variant="body2" color="text.secondary">{translateUi("Sắp xếp theo nhóm cha, sau đó gán chỉ tiêu tại màn Quản lý dự án.")}</Typography>
         </Box>
-        <Button variant="contained" startIcon={<AddRounded />} onClick={onAdd}>
-          Thêm cột
-        </Button>
+        <Button variant="contained" startIcon={<AddRounded />} onClick={onAdd}>{translateUi("Thêm cột")}</Button>
       </Stack>
       <ProjectFieldOrderEditor
         fields={columns}
@@ -410,12 +420,12 @@ function SummaryProjectColumnsTab({
         <Table size="small" sx={{ minWidth: 720 }}>
           <TableHead>
             <TableRow>
-              <TableCell>Tên cột</TableCell>
-              <TableCell>Mã ổn định</TableCell>
-              <TableCell>Nhóm</TableCell>
-              <TableCell>Độ rộng</TableCell>
-              <TableCell>Trạng thái</TableCell>
-              <TableCell align="right">Thao tác</TableCell>
+              <TableCell>{translateUi("Tên cột")}</TableCell>
+              <TableCell>{translateUi("Mã ổn định")}</TableCell>
+              <TableCell>{translateUi("Nhóm")}</TableCell>
+              <TableCell>{translateUi("Độ rộng")}</TableCell>
+              <TableCell>{translateUi("Trạng thái")}</TableCell>
+              <TableCell align="right">{translateUi("Thao tác")}</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
@@ -430,23 +440,23 @@ function SummaryProjectColumnsTab({
                   </TableCell>
                   <TableCell sx={{ fontFamily: "monospace" }}>{column.code}</TableCell>
                   <TableCell>
-                    {groups.find((group) => group.id === column.parentId)?.label ?? "Cột độc lập"}
+                    {groups.find((group) => group.id === column.parentId)?.label ?? translateUi("Cột độc lập")}
                   </TableCell>
-                  <TableCell>{column.width ? `${column.width}px` : "Mặc định"}</TableCell>
+                  <TableCell>{column.width ? `${column.width}px` : translateUi("Mặc định")}</TableCell>
                   <TableCell>
                     <Chip
                       size="small"
                       color={column.enabled ? "success" : "default"}
-                      label={column.enabled ? "Đang hiển thị" : "Đang ẩn"}
+                      label={column.enabled ? translateUi("Đang hiển thị") : translateUi("Đang ẩn")}
                     />
                   </TableCell>
                   <TableCell align="right">
-                    <Tooltip title="Sửa cột">
+                    <Tooltip title={translateUi("Sửa cột")}>
                       <IconButton size="small" onClick={() => onEdit(column)}>
                         <EditOutlined fontSize="small" />
                       </IconButton>
                     </Tooltip>
-                    <Tooltip title="Xóa cột (không xóa dữ liệu dự án)">
+                    <Tooltip title={translateUi("Xóa cột (không xóa dữ liệu dự án)")}>
                       <IconButton size="small" color="error" onClick={() => onDelete(column)}>
                         <DeleteOutlineRounded fontSize="small" />
                       </IconButton>
@@ -478,37 +488,35 @@ function SummaryProjectColumnDialog({
   onClose: () => void;
   onSave: () => void;
 }) {
+  useI18n();
   if (!draft) return null;
   const suggestedCode = createTechnicalCode(draft.label, existingCodes, draft.code);
   return (
     <Dialog open maxWidth="sm" fullWidth onClose={onClose}>
       <DialogTitle>
-        {draft.id ? "Sửa cột thông tin tổng hợp" : "Thêm cột thông tin tổng hợp"}
+        {draft.id ? translateUi("Sửa cột thông tin tổng hợp") : translateUi("Thêm cột thông tin tổng hợp")}
       </DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
           {error && <Alert severity="warning">{error}</Alert>}
-          <Alert severity="info">
-            Cột này chỉ định vị trí trên bảng tổng hợp. Sau khi lưu, vào Quản lý dự án để gán chỉ
-            tiêu thật vào cột.
-          </Alert>
+          <Alert severity="info">{translateUi("Cột này chỉ định vị trí trên bảng tổng hợp. Sau khi lưu, vào Quản lý dự án để gán chỉ tiêu thật vào cột.")}</Alert>
           <TextField
             autoFocus
             required
-            label="Tên cột"
+            label={translateUi("Tên cột")}
             value={draft.label}
             onChange={(event) => onChange({ ...draft, label: event.target.value })}
           />
           <TextField
-            label="Mã ổn định"
+            label={translateUi("Mã ổn định")}
             value={draft.id ? draft.code : suggestedCode}
             disabled={Boolean(draft.id)}
-            helperText={draft.id ? "Mã không đổi sau khi đã tạo." : "Được tự sinh từ tên cột."}
+            helperText={draft.id ? translateUi("Mã không đổi sau khi đã tạo.") : translateUi("Được tự sinh từ tên cột.")}
           />
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 2 }}>
             <TextField
               select
-              label="Kiểu bố cục"
+              label={translateUi("Kiểu bố cục")}
               value={draft.columnType}
               onChange={(event) => {
                 const columnType = event.target
@@ -520,19 +528,19 @@ function SummaryProjectColumnDialog({
                 });
               }}
             >
-              <MenuItem value="standalone">Cột độc lập</MenuItem>
-              <MenuItem value="child">Cột con trong nhóm</MenuItem>
+              <MenuItem value="standalone">{translateUi("Cột độc lập")}</MenuItem>
+              <MenuItem value="child">{translateUi("Cột con trong nhóm")}</MenuItem>
             </TextField>
             <TextField
               select
-              label="Nhóm cha"
+              label={translateUi("Nhóm cha")}
               value={draft.parentId ?? ""}
               disabled={draft.columnType !== "child"}
               onChange={(event) =>
                 onChange({ ...draft, parentId: event.target.value || undefined })
               }
             >
-              <MenuItem value="">Chọn nhóm</MenuItem>
+              <MenuItem value="">{translateUi("Chọn nhóm")}</MenuItem>
               {groups.map((group) => (
                 <MenuItem key={group.id} value={group.id}>
                   {group.label}
@@ -541,7 +549,7 @@ function SummaryProjectColumnDialog({
             </TextField>
             <TextField
               type="number"
-              label="Độ rộng (px)"
+              label={translateUi("Độ rộng (px)")}
               value={draft.width ?? ""}
               onChange={(event) =>
                 onChange({
@@ -549,7 +557,7 @@ function SummaryProjectColumnDialog({
                   width: event.target.value ? Math.max(96, Number(event.target.value)) : undefined,
                 })
               }
-              helperText="Để trống để dùng độ rộng mặc định."
+              helperText={translateUi("Để trống để dùng độ rộng mặc định.")}
             />
             <FormControlLabel
               control={
@@ -558,16 +566,14 @@ function SummaryProjectColumnDialog({
                   onChange={(event) => onChange({ ...draft, enabled: event.target.checked })}
                 />
               }
-              label="Hiển thị trên bảng tổng hợp"
+              label={translateUi("Hiển thị trên bảng tổng hợp")}
             />
           </Box>
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Hủy</Button>
-        <Button variant="contained" onClick={onSave}>
-          Lưu cột
-        </Button>
+        <Button onClick={onClose}>{translateUi("Hủy")}</Button>
+        <Button variant="contained" onClick={onSave}>{translateUi("Lưu cột")}</Button>
       </DialogActions>
     </Dialog>
   );
@@ -584,21 +590,20 @@ function GroupsTab({
   onAdd: () => void;
   updateState: UpdateState;
 }) {
+  useI18n();
   return (
     <Stack spacing={2}>
       <Box>
-        <Button variant="outlined" startIcon={<AddRounded />} onClick={onAdd}>
-          Thêm nhóm cột
-        </Button>
+        <Button variant="outlined" startIcon={<AddRounded />} onClick={onAdd}>{translateUi("Thêm nhóm cột")}</Button>
       </Box>
       <Table size="small">
         <TableHead>
           <TableRow>
-            <TableCell>Mã</TableCell>
-            <TableCell>Tên hiển thị</TableCell>
-            <TableCell>Cột con</TableCell>
-            <TableCell>Thứ tự</TableCell>
-            <TableCell align="right">Thao tác</TableCell>
+            <TableCell>{translateUi("Mã")}</TableCell>
+            <TableCell>{translateUi("Tên hiển thị")}</TableCell>
+            <TableCell>{translateUi("Cột con")}</TableCell>
+            <TableCell>{translateUi("Thứ tự")}</TableCell>
+            <TableCell align="right">{translateUi("Thao tác")}</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
@@ -652,6 +657,7 @@ function ColumnsTab({
   onAdd: () => void;
   updateState: UpdateState;
 }) {
+  useI18n();
   const columnReferenceReasons = (columnId: string) => {
     const astUsesColumn = (ast: FormulaAst): boolean => {
       if (
@@ -669,7 +675,7 @@ function ColumnsTab({
       formula.columnId === columnId || astUsesColumn(formula.ast);
     const reasons: string[] = [];
     if (state.monthlyValues.some((item) => item.columnId === columnId))
-      reasons.push("dữ liệu 12 tháng");
+      reasons.push(translateUi("dữ liệu 12 tháng"));
     if (
       state.formulaOverrides.some(
         (item) => item.columnId === columnId || formulaUsesColumn(item.formula),
@@ -681,7 +687,7 @@ function ColumnsTab({
         ),
       )
     )
-      reasons.push("công thức");
+      reasons.push(translateUi("công thức"));
     if (
       state.projectMonthlyFieldConfigs.some((config) =>
         config.allowedColumnIds?.includes(columnId),
@@ -694,37 +700,35 @@ function ColumnsTab({
           ),
       )
     )
-      reasons.push("cấu hình dự án hoặc mẫu");
+      reasons.push(translateUi("cấu hình dự án hoặc mẫu"));
     if (
       state.summaryColumns.some((summary) => summary.columnIds.includes(columnId)) ||
       state.summaryFormulas.some(
         (item) => item.columnId === columnId || formulaUsesColumn(item.formula),
       )
     )
-      reasons.push("cấu hình tổng hợp");
+      reasons.push(translateUi("cấu hình tổng hợp"));
     if (
       state.chartDefinitions.some((chart) =>
         chart.series.some((series) => series.columnId === columnId),
       )
     )
-      reasons.push("biểu đồ");
+      reasons.push(translateUi("biểu đồ"));
     return reasons;
   };
 
   return (
     <Stack spacing={2}>
       <Box>
-        <Button variant="outlined" startIcon={<AddRounded />} onClick={onAdd}>
-          Thêm cột tháng
-        </Button>
+        <Button variant="outlined" startIcon={<AddRounded />} onClick={onAdd}>{translateUi("Thêm cột tháng")}</Button>
       </Box>
       <Table size="small">
         <TableHead>
           <TableRow>
-            <TableCell>Mã</TableCell>
-            <TableCell>Tên hiển thị</TableCell>
-            <TableCell>Thứ tự</TableCell>
-            <TableCell align="right">Thao tác</TableCell>
+            <TableCell>{translateUi("Mã")}</TableCell>
+            <TableCell>{translateUi("Tên hiển thị")}</TableCell>
+            <TableCell>{translateUi("Thứ tự")}</TableCell>
+            <TableCell align="right">{translateUi("Thao tác")}</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
@@ -745,8 +749,8 @@ function ColumnsTab({
                     <Tooltip
                       title={
                         referenced
-                          ? `Không thể xóa vì cột đang được dùng trong: ${referenceReasons.join(", ")}.`
-                          : "Xóa cột"
+                          ? translateUi(`Không thể xóa vì cột đang được dùng trong: ${referenceReasons.join(", ")}.`)
+                          : translateUi("Xóa cột")
                       }
                     >
                       <span>
@@ -809,6 +813,7 @@ function ColumnsTab({
 }
 
 function CalendarTab({ state, updateState }: { state: State; updateState: UpdateState }) {
+  useI18n();
   const fields = calendarFields(state);
   const updateCalendar = (fieldId: string, month: number, value: unknown) =>
     updateState((current) => {
@@ -828,16 +833,14 @@ function CalendarTab({ state, updateState }: { state: State; updateState: Update
   return (
     <Stack spacing={1.5}>
       <Box>
-        <Typography variant="h6">Lịch làm việc năm {state.selectedYear}</Typography>
-        <Typography variant="body2" color="text.secondary">
-          Nhập số ngày làm việc dùng chung cho mọi dự án. Mỗi năm có một bộ 12 tháng độc lập.
-        </Typography>
+        <Typography variant="h6">{translateUi("Lịch làm việc năm")} {state.selectedYear}</Typography>
+        <Typography variant="body2" color="text.secondary">{translateUi("Nhập số ngày làm việc dùng chung cho mọi dự án. Mỗi năm có một bộ 12 tháng độc lập.")}</Typography>
       </Box>
       <Box sx={{ overflowX: "auto" }}>
         <Table size="small">
           <TableHead>
             <TableRow>
-              <TableCell>Tháng</TableCell>
+              <TableCell>{translateUi("Tháng")}</TableCell>
               {fields.map((field) => (
                 <TableCell key={field.id}>
                   {field.label}
@@ -897,15 +900,16 @@ function SimpleMetadataDialog<T extends ColumnGroupDefinition | MonthlyColumnDef
   onClose: () => void;
   onSave: () => void;
 }) {
+  useI18n();
   return (
     <Dialog open={Boolean(draft)} onClose={onClose} fullWidth maxWidth="xs">
-      <DialogTitle>{draft?.id ? `Sửa ${title}` : `Thêm ${title}`}</DialogTitle>
+      <DialogTitle>{draft?.id ? translateUi(`Sửa ${title}`) : translateUi(`Thêm ${title}`)}</DialogTitle>
       {draft && (
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
             {error && <Alert severity="warning">{error}</Alert>}
             <TextField
-              label="Tên hiển thị"
+              label={translateUi("Tên hiển thị")}
               value={draft.label}
               onChange={(event) => {
                 const label = event.target.value;
@@ -919,18 +923,18 @@ function SimpleMetadataDialog<T extends ColumnGroupDefinition | MonthlyColumnDef
               }}
             />
             <TextField
-              label="Mã kỹ thuật"
+              label={translateUi("Mã kỹ thuật")}
               value={draft.code}
               helperText={
                 draft.id
-                  ? "Mã hệ thống đã khóa để các cấu hình liên quan không bị thay đổi"
-                  : "Tự sinh từ tên hiển thị; không cần nhập"
+                  ? translateUi("Mã hệ thống đã khóa để các cấu hình liên quan không bị thay đổi")
+                  : translateUi("Tự sinh từ tên hiển thị; không cần nhập")
               }
               slotProps={{ input: { readOnly: true } }}
             />
             <TextField
               type="number"
-              label="Thứ tự"
+              label={translateUi("Thứ tự")}
               value={draft.sortOrder}
               onChange={(event) => onChange({ ...draft, sortOrder: Number(event.target.value) })}
             />
@@ -938,10 +942,8 @@ function SimpleMetadataDialog<T extends ColumnGroupDefinition | MonthlyColumnDef
         </DialogContent>
       )}
       <DialogActions>
-        <Button onClick={onClose}>Hủy</Button>
-        <Button variant="contained" onClick={onSave}>
-          Lưu
-        </Button>
+        <Button onClick={onClose}>{translateUi("Hủy")}</Button>
+        <Button variant="contained" onClick={onSave}>{translateUi("Lưu")}</Button>
       </DialogActions>
     </Dialog>
   );

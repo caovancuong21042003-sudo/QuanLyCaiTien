@@ -31,6 +31,8 @@ import {
   monthlyLayoutForProject,
 } from "../../domain/metadata";
 import { sourceLabel } from "./project-field-presets";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 interface MonthlyLayoutPreviewProps {
   state: KkvState;
@@ -51,10 +53,11 @@ export function MonthlyLayoutPreview({
   onDeleteRow,
   onResetLayout,
 }: MonthlyLayoutPreviewProps) {
+  useI18n();
   const [fullScreen, setFullScreen] = useState(false);
   const fields = monthlyFieldsForProject(state, projectId);
   const fieldsById = new Map(fields.map((field) => [field.id, field]));
-  const layout = monthlyLayoutForProject(state, projectId);
+  const layout = monthlyLayoutForProject(state, projectId, true);
   const hasCustomLayout = state.projectMonthlyLayouts.some((item) => item.projectId === projectId);
   const rows = [...layout.rows].sort((a, b) => a.sortOrder - b.sortOrder);
   const placements = [...layout.placements].sort((a, b) => a.sortOrder - b.sortOrder);
@@ -87,10 +90,8 @@ export function MonthlyLayoutPreview({
         sx={{ justifyContent: "space-between", alignItems: "flex-start", gap: 1 }}
       >
         <Box>
-          <Typography variant="h6">Xem trước</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-            Kéo chỉ tiêu để đổi hàng, kéo tay nắm của hàng để sắp xếp toàn bộ bố cục.
-          </Typography>
+          <Typography variant="h6">{translateUi("Xem trước")}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>{translateUi("Kéo chỉ tiêu để đổi hàng, kéo tay nắm của hàng để sắp xếp toàn bộ bố cục.")}</Typography>
         </Box>
 
         <Stack direction="row" spacing={1}>
@@ -100,14 +101,10 @@ export function MonthlyLayoutPreview({
               color="inherit"
               startIcon={<RestartAltRounded />}
               onClick={onResetLayout}
-            >
-              Khôi phục bố cục mẫu
-            </Button>
+            >{translateUi("Khôi phục bố cục mẫu")}</Button>
           ) : null}
-          <Button size="small" variant="outlined" startIcon={<AddRounded />} onClick={onAddRow}>
-            Thêm hàng
-          </Button>
-          <Tooltip title="Xem bảng 12 tháng toàn màn hình">
+          <Button size="small" variant="outlined" startIcon={<AddRounded />} onClick={onAddRow}>{translateUi("Thêm hàng")}</Button>
+          <Tooltip title={translateUi("Xem bảng 12 tháng toàn màn hình")}>
             <IconButton onClick={() => setFullScreen(true)}>
               <FullscreenRounded />
             </IconButton>
@@ -138,7 +135,9 @@ export function MonthlyLayoutPreview({
             onDrop={dropOnRow}
             onMoveField={onMoveField}
             onDelete={onDeleteRow}
-            canDelete={rows.length > 1}
+            canDelete={
+              rows.length > 1 && !placements.some((placement) => placement.rowId === row.id)
+            }
           />
         ))}
       </Box>
@@ -147,12 +146,10 @@ export function MonthlyLayoutPreview({
         <DialogTitle>
           <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
             <Box>
-              <Typography variant="h6">Xem trước bảng dữ liệu 12 tháng</Typography>
-              <Typography variant="body2" color="text.secondary">
-                Ô hiển thị “Nhập” hoặc “Tự tính” theo cấu hình hiện tại.
-              </Typography>
+              <Typography variant="h6">{translateUi("Xem trước bảng dữ liệu 12 tháng")}</Typography>
+              <Typography variant="body2" color="text.secondary">{translateUi("Ô hiển thị “Nhập” hoặc “Tự tính” theo cấu hình hiện tại.")}</Typography>
             </Box>
-            <IconButton aria-label="Đóng phần xem trước" onClick={() => setFullScreen(false)}>
+            <IconButton aria-label={translateUi("Đóng phần xem trước")} onClick={() => setFullScreen(false)}>
               <CloseRounded />
             </IconButton>
           </Stack>
@@ -193,6 +190,7 @@ function PreviewRowCard({
   onDelete,
   canDelete,
 }: PreviewRowCardProps) {
+  useI18n();
   const deleteDisabled = fields.length > 0 || !canDelete;
   return (
     <Card
@@ -211,17 +209,16 @@ function PreviewRowCard({
             >
               <DragIndicatorRounded fontSize="small" color="disabled" />
             </Box>
-            <Typography variant="overline" color="primary">
-              Hàng {rowNumber}
+            <Typography variant="overline" color="primary">{translateUi("Hàng")} {rowNumber}
             </Typography>
           </Stack>
           <Tooltip
             title={
               fields.length
-                ? "Chuyển hết chỉ tiêu khỏi hàng trước khi xóa"
+                ? translateUi("Chuyển hết chỉ tiêu khỏi hàng trước khi xóa")
                 : canDelete
-                  ? "Xóa hàng"
-                  : "Bảng phải có ít nhất một hàng"
+                  ? translateUi("Xóa hàng")
+                  : translateUi("Bảng phải có ít nhất một hàng")
             }
           >
             <span>
@@ -246,9 +243,10 @@ function PreviewRowCard({
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 const fieldId = event.dataTransfer.getData("application/x-kkv-field");
-                if (!fieldId || fieldId === field.id) return;
+                if (!fieldId) return;
                 event.preventDefault();
                 event.stopPropagation();
+                if (fieldId === field.id) return;
                 onMoveField(fieldId, rowId, field.id);
               }}
               sx={{
@@ -285,9 +283,7 @@ function PreviewRowCard({
           ))}
 
           {!fields.length && (
-            <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
-              Thả chỉ tiêu vào đây
-            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>{translateUi("Thả chỉ tiêu vào đây")}</Typography>
           )}
         </Stack>
       </CardContent>
@@ -304,6 +300,7 @@ function TwelveMonthPreviewTable({
   projectId: string;
   fields: ProjectFieldDefinition[];
 }) {
+  useI18n();
   const sortedFields = [...fields].sort(
     (first, second) => first.rowIndex - second.rowIndex || first.sortOrder - second.sortOrder,
   );
@@ -320,8 +317,8 @@ function TwelveMonthPreviewTable({
       >
         <TableHead>
           <TableRow>
-            <TableCell sx={{ minWidth: 80 }}>Dòng</TableCell>
-            <TableCell sx={{ minWidth: 220 }}>Chỉ tiêu</TableCell>
+            <TableCell sx={{ minWidth: 80 }}>{translateUi("Dòng")}</TableCell>
+            <TableCell sx={{ minWidth: 220 }}>{translateUi("Chỉ tiêu")}</TableCell>
             {state.periods.map((period) => (
               <TableCell key={period.month} align="center" colSpan={state.monthlyColumns.length}>
                 {period.label}

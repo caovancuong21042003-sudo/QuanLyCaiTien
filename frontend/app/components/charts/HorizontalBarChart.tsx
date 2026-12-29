@@ -2,8 +2,12 @@ import { useId, useState, type MouseEvent } from "react";
 import { Box, Chip, Paper, Stack, Typography } from "@mui/material";
 import type { ChartDataSet, ChartDataSeries } from "../../domain/chart-data";
 import type { ChartDefinition } from "../../domain/types";
+import { chartPointProps } from "./chart-point";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 interface HorizontalBarChartProps {
+  onCategorySelect?: (key: string) => void;
   definition: ChartDefinition;
   data: ChartDataSet;
 }
@@ -58,7 +62,12 @@ function chartDomain(data: ChartDataSet, stacked: boolean) {
   return { min: min - padding, max: max + padding };
 }
 
-export function HorizontalBarChart({ definition, data }: HorizontalBarChartProps) {
+export function HorizontalBarChart({
+  definition,
+  data,
+  onCategorySelect,
+}: HorizontalBarChartProps) {
+  useI18n();
   const [hover, setHover] = useState<HoverValue | null>(null);
   const idPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const columnSeries = data.series.filter((series) => series.definition.renderer === "column");
@@ -123,7 +132,7 @@ export function HorizontalBarChart({ definition, data }: HorizontalBarChartProps
               {series.suffix ? ` · ${series.suffix}` : ""}
             </Typography>
             {series.errorCount > 0 && (
-              <Chip size="small" color="error" label={`${series.errorCount} lỗi`} />
+              <Chip size="small" color="error" label={translateUi(`${series.errorCount} lỗi`)} />
             )}
           </Stack>
         ))}
@@ -132,7 +141,7 @@ export function HorizontalBarChart({ definition, data }: HorizontalBarChartProps
       <Box sx={{ position: "relative", width: "100%" }} onMouseLeave={() => setHover(null)}>
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          role="img"
+          role={onCategorySelect ? "group" : "img"}
           aria-label={definition.name}
           style={{ display: "block", width: "100%", height: "auto", overflow: "visible" }}
         >
@@ -239,6 +248,7 @@ export function HorizontalBarChart({ definition, data }: HorizontalBarChartProps
                         onMouseEnter={(event) => showHover(event, series, categoryIndex, value)}
                         onMouseMove={(event) => showHover(event, series, categoryIndex, value)}
                         onMouseLeave={() => setHover(null)}
+                        {...chartPointProps(category.key, category.label, onCategorySelect)}
                       />
                       {series.definition.showValue && (
                         <text
@@ -266,9 +276,7 @@ export function HorizontalBarChart({ definition, data }: HorizontalBarChartProps
               textAnchor="middle"
               fontSize="16"
               fill="#617379"
-            >
-              Chưa có dữ liệu phù hợp với cấu hình
-            </text>
+            >{translateUi("Chưa có dữ liệu phù hợp với cấu hình")}</text>
           )}
         </svg>
 

@@ -14,6 +14,8 @@ import {
 import DeleteOutlineRounded from "@mui/icons-material/DeleteOutlineRounded";
 import OpenInNewRounded from "@mui/icons-material/OpenInNewRounded";
 import type {
+  DisplayMode,
+  InputMode,
   KkvState,
   ProjectFieldDefinition,
   ProjectMonthlyFieldConfig,
@@ -23,11 +25,18 @@ import {
   effectiveMonthlySummaryMetricId,
   monthlyFieldHasFormula,
   monthlyFieldColumns,
+  monthlySummaryMetricSources,
   projectMonthlyFieldConfig,
+  monthlyFieldVisible,
+  projectTemplateForProject,
 } from "../../domain/metadata";
+import { displayModesForField } from "../../domain/field-behavior";
+import { displayModeLabel } from "../../domain/field-labels";
 import { BufferedTextField } from "../BufferedTextField";
 import { sourceLabel } from "./project-field-presets";
 import { isProjectOwnedField } from "../../domain/field-ownership";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 interface ProjectFieldEditorProps {
   state: KkvState;
@@ -53,27 +62,28 @@ export function ProjectFieldEditor({
   onResetToTemplate,
   onDelete,
 }: ProjectFieldEditorProps) {
+  useI18n();
   if (!field) {
-    return <Alert severity="info">Chọn một trường ở danh sách bên trái để cấu hình.</Alert>;
+    return <Alert severity="info">{translateUi("Chọn một trường ở danh sách bên trái để cấu hình.")}</Alert>;
   }
 
   const config = projectMonthlyFieldConfig(state, projectId, field.id);
+  const templateItem = projectTemplateForProject(state, projectId)?.fields.find(
+    (item) => item.fieldId === field.id,
+  );
+  const inheritedLabel = templateItem?.displayLabel?.trim() || field.label;
+  const inheritedSuffix = templateItem?.displaySuffix?.trim() || field.suffix;
+  const isPrivate = isProjectOwnedField(field, projectId);
   const effectiveField = effectiveMonthlyField(state, projectId, field);
-  const visible = config?.visible ?? true;
+  const visible = monthlyFieldVisible(state, projectId, field.id);
   const allowedColumns = monthlyFieldColumns(state, projectId, field.id);
   const allowedColumnIds = allowedColumns.map((column) => column.id);
   const hasConfiguredFormula = monthlyFieldHasFormula(state, projectId, field.id);
   const summaryMetricId = effectiveMonthlySummaryMetricId(state, projectId, field.id) ?? "";
   const usedMetricIds = new Set(
-    state.fieldDefinitions
-      .filter(
-        (candidate) =>
-          candidate.scope === "monthly" && !candidate.deletedAt && candidate.id !== field.id,
-      )
-      .flatMap((candidate) => {
-        const metricId = effectiveMonthlySummaryMetricId(state, projectId, candidate.id);
-        return metricId ? [metricId] : [];
-      }),
+    monthlySummaryMetricSources(state, projectId)
+      .filter((candidate) => candidate.field.id !== field.id)
+      .map((candidate) => candidate.metricId),
   );
 
   const toggleColumn = (columnId: string, enabled: boolean) => {
@@ -91,9 +101,7 @@ export function ProjectFieldEditor({
         sx={{ justifyContent: "space-between", gap: 1, alignItems: { sm: "center" } }}
       >
         <Box>
-          <Typography variant="overline" color="primary">
-            Trường đang cấu hình
-          </Typography>
+          <Typography variant="overline" color="primary">{translateUi("Trường đang cấu hình")}</Typography>
           <Typography variant="h6">{effectiveField.label}</Typography>
           <Chip
             size="small"
@@ -103,10 +111,10 @@ export function ProjectFieldEditor({
             }
             label={
               isProjectOwnedField(field, projectId)
-                ? "Chỉ tiêu riêng"
+                ? translateUi("Chỉ tiêu riêng")
                 : config
-                  ? "Đã tùy chỉnh so với mẫu"
-                  : "Theo mẫu"
+                  ? translateUi("Đã tùy chỉnh so với mẫu")
+                  : translateUi("Theo mẫu")
             }
           />
         </Box>
@@ -118,7 +126,7 @@ export function ProjectFieldEditor({
               onChange={(event) => onChange(field, { visible: event.target.checked })}
             />
           }
-          label={visible ? "Đang hiển thị" : "Đang ẩn"}
+          label={visible ? translateUi("Đang hiển thị") : translateUi("Đang ẩn")}
         />
       </Stack>
 
@@ -130,47 +138,105 @@ export function ProjectFieldEditor({
         }}
       >
         <BufferedTextField
-          label="Tên người dùng nhìn thấy"
+          label={translateUi("Tên người dùng nhìn thấy")}
           value={config?.displayLabel ?? ""}
-          placeholder={field.label}
-          helperText="Chỉ đổi tên trong dự án này, không làm hỏng công thức."
+          placeholder={inheritedLabel}
+          helperText={translateUi("Chỉ đổi tên trong dự án này, không làm hỏng công thức.")}
           disabled={!visible}
           onCommit={(value) => onChange(field, { displayLabel: value.trim() || undefined })}
         />
 
         <BufferedTextField
-          label="Hậu tố hiển thị"
+          label={translateUi("Hậu tố hiển thị")}
           value={config?.displaySuffix ?? ""}
-          placeholder={field.suffix ?? "Không có"}
+          placeholder={inheritedSuffix ?? translateUi("Không có")}
           disabled={!visible}
           onCommit={(value) => onChange(field, { displaySuffix: value.trim() || undefined })}
         />
       </Box>
 
+      {isPrivate && (
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: { xs: "1fr", sm: "repeat(3, minmax(0, 1fr))" },
+            gap: 1.5,
+          }}
+        >
+          <TextField
+            select
+            size="small"
+            label={translateUi("Định dạng hiển thị")}
+            value={field.displayMode}
+            disabled={!visible}
+            onChange={(event) =>
+              onDefinitionChange(field, { displayMode: event.target.value as DisplayMode })
+            }
+          >
+            {displayModesForField(field.semanticType, "monthly").map((mode) => (
+              <MenuItem key={mode} value={mode}>
+                {displayModeLabel(mode)}
+              </MenuItem>
+            ))}
+          </TextField>
+
+          <TextField
+            size="small"
+            type="number"
+            label={translateUi("Số chữ số thập phân")}
+            value={field.displayPrecision ?? 2}
+            disabled={!visible || field.semanticType !== "Number"}
+            slotProps={{ htmlInput: { min: 0, max: 8, step: 1 } }}
+            onChange={(event) =>
+              onDefinitionChange(field, {
+                displayPrecision: Math.min(8, Math.max(0, Math.trunc(Number(event.target.value) || 0))),
+              })
+            }
+          />
+
+          <TextField
+            select
+            size="small"
+            label={translateUi("Cách tạo dữ liệu")}
+            value={field.inputMode === "fixed" ? "manual" : field.inputMode}
+            disabled={!visible}
+            onChange={(event) =>
+              onDefinitionChange(field, { inputMode: event.target.value as InputMode })
+            }
+          >
+            <MenuItem value="manual">{translateUi("Nhập trực tiếp")}</MenuItem>
+            <MenuItem value="formula" disabled={field.semanticType !== "Number"}>{translateUi("Tính bằng công thức")}</MenuItem>
+          </TextField>
+        </Box>
+      )}
+
       <TextField
         select
-        label="Chỉ tiêu trên bảng tổng hợp"
+        label={translateUi("Chỉ tiêu trên bảng tổng hợp")}
         value={summaryMetricId}
         disabled={!visible}
-        helperText="Chọn chỉ tiêu chung mà hàng này đóng góp vào. Không ánh xạ thì hàng chỉ dùng trong dự án."
+        helperText={translateUi("Chọn chỉ tiêu chung mà hàng này đóng góp vào. Không ánh xạ thì hàng chỉ dùng trong dự án.")}
         onChange={(event) => onChange(field, { summaryMetricId: event.target.value || null })}
       >
-        <MenuItem value="">Không đưa lên bảng tổng hợp</MenuItem>
+        <MenuItem value="">{translateUi("Không đưa lên bảng tổng hợp")}</MenuItem>
         {[...state.monthlySummaryMetrics]
-          .filter((metric) => metric.enabled)
+          .filter(
+            (metric) =>
+              (metric.enabled && metric.semanticType === field.semanticType) ||
+              metric.id === summaryMetricId,
+          )
           .sort((first, second) => first.sortOrder - second.sortOrder)
           .map((metric) => (
             <MenuItem key={metric.id} value={metric.id} disabled={usedMetricIds.has(metric.id)}>
               {metric.label}
-              {usedMetricIds.has(metric.id) ? " · Đã được một hàng khác sử dụng" : ""}
+              {!metric.enabled ? translateUi(" · Ngừng chọn mới") : ""}
+              {usedMetricIds.has(metric.id) ? translateUi(" · Đã được một hàng khác sử dụng") : ""}
             </MenuItem>
           ))}
       </TextField>
 
       <Box>
-        <Typography variant="subtitle2" gutterBottom>
-          Dùng ở cột nào?
-        </Typography>
+        <Typography variant="subtitle2" gutterBottom>{translateUi("Dùng ở cột nào?")}</Typography>
         <Stack direction={{ xs: "column", sm: "row" }} sx={{ gap: 1 }}>
           {state.monthlyColumns.map((column) => {
             const checked = allowedColumnIds.includes(column.id);
@@ -202,19 +268,17 @@ export function ProjectFieldEditor({
           })}
         </Stack>
         {visible && allowedColumns.length === 0 && (
-          <Alert severity="warning" sx={{ mt: 1 }}>
-            Trường đang hiển thị nhưng chưa được bật cho Kế hoạch hoặc Thực tế.
-          </Alert>
+          <Alert severity="warning" sx={{ mt: 1 }}>{translateUi("Trường đang hiển thị nhưng chưa được bật cho Kế hoạch hoặc Thực tế.")}</Alert>
         )}
       </Box>
 
       <TextField
-        label="Cách tạo dữ liệu"
-        value={hasConfiguredFormula ? "Tính bằng công thức" : sourceLabel(field)}
+        label={translateUi("Cách tạo dữ liệu")}
+        value={hasConfiguredFormula ? translateUi("Tính bằng công thức") : sourceLabel(field)}
         helperText={
           hasConfiguredFormula
-            ? "Công thức được quản lý trong Trình tạo công thức."
-            : "Người dùng nhập trực tiếp trong chi tiết dự án."
+            ? translateUi("Công thức được quản lý trong Trình tạo công thức.")
+            : translateUi("Người dùng nhập trực tiếp trong chi tiết dự án.")
         }
         slotProps={{ input: { readOnly: true } }}
       />
@@ -225,18 +289,14 @@ export function ProjectFieldEditor({
           startIcon={<OpenInNewRounded />}
           onClick={() => onConfigureFormula(field)}
           sx={{ alignSelf: "flex-start" }}
-        >
-          Cấu hình công thức cho hàng này
-        </Button>
+        >{translateUi("Cấu hình công thức cho hàng này")}</Button>
       ) : field.inputMode === "formula" ? (
         <Button
           href="/formulas"
           variant="outlined"
           startIcon={<OpenInNewRounded />}
           sx={{ alignSelf: "flex-start" }}
-        >
-          Mở Trình tạo công thức
-        </Button>
+        >{translateUi("Mở Trình tạo công thức")}</Button>
       ) : null}
 
       {!isProjectOwnedField(field, projectId) && config && onResetToTemplate && (
@@ -245,9 +305,7 @@ export function ProjectFieldEditor({
           variant="outlined"
           onClick={() => onResetToTemplate(field)}
           sx={{ alignSelf: "flex-start" }}
-        >
-          Khôi phục theo mẫu
-        </Button>
+        >{translateUi("Khôi phục theo mẫu")}</Button>
       )}
 
       {isProjectOwnedField(field, projectId) && onDelete && (
@@ -257,9 +315,7 @@ export function ProjectFieldEditor({
           startIcon={<DeleteOutlineRounded />}
           onClick={() => onDelete(field)}
           sx={{ alignSelf: "flex-start" }}
-        >
-          Xóa hàng riêng
-        </Button>
+        >{translateUi("Xóa hàng riêng")}</Button>
       )}
     </Stack>
   );

@@ -1,19 +1,23 @@
 import { Box, Stack, Typography } from "@mui/material";
 import { SummaryConfigTab } from "../components/summary-config/SummaryConfigTab";
 import { useKkv } from "../context/kkv-context";
+import { useI18n } from "../i18n/i18n-context";
 
 export function SummaryConfigPage() {
-  const { state, updateState } = useKkv();
+  const { state, updateState, monthlySummaryMetricProjectCounts } = useKkv();
+  const { t } = useI18n();
 
   return (
     <Stack spacing={2}>
       <Box>
-        <Typography variant="h4">Cấu hình tổng hợp</Typography>
-        <Typography color="text.secondary">
-          Tạo cột, dòng tổng hợp và định nghĩa công thức riêng cho từng trường dữ liệu.
-        </Typography>
+        <Typography variant="h4">{t("summary.title")}</Typography>
+        <Typography color="text.secondary">{t("summary.subtitle")}</Typography>
       </Box>
-      <SummaryConfigTab state={state} updateState={updateState} />
+      <SummaryConfigTab
+        state={state}
+        updateState={updateState}
+        projectCounts={monthlySummaryMetricProjectCounts}
+      />
     </Stack>
   );
 }

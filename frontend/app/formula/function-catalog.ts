@@ -78,14 +78,6 @@ export const functionCatalog: FormulaFunctionMetadata[] = [
     maxArgs: 1,
   }),
   elementWise(
-    "COALESCE",
-    "Lấy giá trị đầu tiên không trống",
-    "COALESCE(value1, value2, …)",
-    ["Any", "…"],
-    "Any",
-    { minArgs: 1 },
-  ),
-  elementWise(
     "IF",
     "Chọn giá trị theo điều kiện",
     "IF(condition, value_if_true, value_if_false)",

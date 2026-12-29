@@ -1,8 +1,15 @@
-import { useDeferredValue, useMemo, useState } from "react";
+import { ProjectFilters, useProjectFiltering } from "../components/projects/ProjectFilters";
+import { projectInformationLabel } from "../domain/project-information";
+import { useState } from "react";
 import {
   Box,
   Button,
-  MenuItem,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
   Paper,
   Stack,
   Table,
@@ -10,63 +17,66 @@ import {
   TableCell,
   TableHead,
   TableRow,
-  TextField,
+  Tooltip,
   Typography,
 } from "@mui/material";
 import AddRounded from "@mui/icons-material/AddRounded";
 import ArrowForwardRounded from "@mui/icons-material/ArrowForwardRounded";
+import DeleteOutlineRounded from "@mui/icons-material/DeleteOutlineRounded";
+import RefreshRounded from "@mui/icons-material/RefreshRounded";
+import type { Project } from "../domain/types";
+import { useToast } from "../context/toast-context";
 import { CreateProjectDialog } from "../components/projects/CreateProjectDialog";
 import { useKkv } from "../context/kkv-context";
-import { projectsForYear } from "../domain/metadata";
-
-const uniqueOptions = (values: string[]) =>
-  [...new Set(values.filter(Boolean))].sort((left, right) => left.localeCompare(right, "vi"));
+import { useI18n, useLocalizedState } from "../i18n/i18n-context";
 
 export function ProjectManagementPage({
   onOpenProject,
 }: {
   onOpenProject: (projectId: string) => void;
 }) {
-  const { state } = useKkv();
+  const { state: rawState, deleteProject, reloadProjects } = useKkv();
+  const state = useLocalizedState(rawState);
+  const { t } = useI18n();
+  const { showToast } = useToast();
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
+  const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [searchText, setSearchText] = useState("");
-  const [department, setDepartment] = useState("");
-  const [category, setCategory] = useState("");
-  const [owner, setOwner] = useState("");
-  const deferredSearchText = useDeferredValue(searchText);
-  const projects = useMemo(() => projectsForYear(state), [state.projects, state.selectedYear]);
-  const departments = useMemo(
-    () => uniqueOptions(projects.map((project) => project.department)),
-    [projects],
+  const filtering = useProjectFiltering(state, "management");
+  const { allProjects: projects, projects: filteredProjects, hasFilters } = filtering;
+  const visibleRoles = new Set(
+    state.projectInformationFields.filter((field) => field.visible).map((field) => field.id),
   );
-  const categories = useMemo(
-    () => uniqueOptions(projects.map((project) => project.category)),
-    [projects],
+  const templateLabelById = new Map(
+    state.projectFieldTemplates.map((template) => [template.id, template.label]),
   );
-  const owners = useMemo(() => uniqueOptions(projects.map((project) => project.owner)), [projects]);
-  const filteredProjects = useMemo(() => {
-    const keyword = deferredSearchText.trim().toLocaleLowerCase("vi");
-    return projects.filter((project) => {
-      const matchesKeyword =
-        !keyword ||
-        [project.code, project.name, project.department, project.category, project.owner]
-          .join(" ")
-          .toLocaleLowerCase("vi")
-          .includes(keyword);
-      return (
-        matchesKeyword &&
-        (!department || project.department === department) &&
-        (!category || project.category === category) &&
-        (!owner || project.owner === owner)
-      );
-    });
-  }, [category, deferredSearchText, department, owner, projects]);
-  const hasFilters = Boolean(searchText || department || category || owner);
-  const clearFilters = () => {
-    setSearchText("");
-    setDepartment("");
-    setCategory("");
-    setOwner("");
+  const columnCount =
+    2 +
+    (visibleRoles.has("strategicMeasureId") ? 1 : 0) +
+    (visibleRoles.has("departmentId") ? 1 : 0) +
+    (visibleRoles.has("owner") ? 1 : 0);
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      await reloadProjects();
+    } catch (error) {
+      showToast((error as Error).message, { severity: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setBusy(true);
+    try {
+      await deleteProject(deleteTarget.id);
+      setDeleteTarget(null);
+      showToast(t("projects.deletedToast"));
+    } catch (error) {
+      showToast((error as Error).message, { severity: "error" });
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -76,87 +86,38 @@ export function ProjectManagementPage({
         sx={{ justifyContent: "space-between", alignItems: { md: "center" }, gap: 1.5 }}
       >
         <Box>
-          <Typography variant="h4">Quản lý dự án</Typography>
+          <Typography variant="h4">{t("projects.title")}</Typography>
           <Typography color="text.secondary">
             {hasFilters
-              ? filteredProjects.length + "/" + projects.length + " dự án theo bộ lọc"
-              : projects.length + " dự án"}{" "}
-            · Năm {state.selectedYear}
+              ? t("projects.subtitleFiltered", {
+                  shown: filteredProjects.length,
+                  total: projects.length,
+                  year: state.selectedYear,
+                })
+              : t("projects.subtitleAll", {
+                  total: projects.length,
+                  year: state.selectedYear,
+                })}
           </Typography>
         </Box>
-        {projects.length > 0 && (
-          <Button variant="contained" startIcon={<AddRounded />} onClick={() => setCreating(true)}>
-            Thêm dự án
+        <Stack direction="row" spacing={1}>
+          <Button startIcon={<RefreshRounded />} onClick={refresh} disabled={busy}>
+            {t("projects.reload")}
           </Button>
-        )}
+          {projects.length > 0 && (
+            <Button
+              variant="contained"
+              startIcon={<AddRounded />}
+              onClick={() => setCreating(true)}
+            >
+              {t("projects.addProject")}
+            </Button>
+          )}
+        </Stack>
       </Stack>
 
       <Paper variant="outlined" sx={{ p: 1.5 }}>
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: {
-              xs: "1fr",
-              sm: "repeat(2, minmax(0, 1fr))",
-              lg: "minmax(240px, 1.5fr) repeat(3, minmax(150px, 1fr)) auto",
-            },
-            gap: 1,
-            alignItems: "start",
-          }}
-        >
-          <TextField
-            size="small"
-            label="Tìm dự án"
-            value={searchText}
-            onChange={(event) => setSearchText(event.target.value)}
-            placeholder="Mã, tên, bộ phận hoặc phụ trách"
-          />
-          <TextField
-            select
-            size="small"
-            label="Bộ phận"
-            value={department}
-            onChange={(event) => setDepartment(event.target.value)}
-          >
-            <MenuItem value="">Tất cả</MenuItem>
-            {departments.map((value) => (
-              <MenuItem key={value} value={value}>
-                {value}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            select
-            size="small"
-            label="Phân loại"
-            value={category}
-            onChange={(event) => setCategory(event.target.value)}
-          >
-            <MenuItem value="">Tất cả</MenuItem>
-            {categories.map((value) => (
-              <MenuItem key={value} value={value}>
-                {value}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            select
-            size="small"
-            label="Người phụ trách"
-            value={owner}
-            onChange={(event) => setOwner(event.target.value)}
-          >
-            <MenuItem value="">Tất cả</MenuItem>
-            {owners.map((value) => (
-              <MenuItem key={value} value={value}>
-                {value}
-              </MenuItem>
-            ))}
-          </TextField>
-          <Button size="small" disabled={!hasFilters} onClick={clearFilters} sx={{ minHeight: 40 }}>
-            Xóa bộ lọc
-          </Button>
-        </Box>
+        <ProjectFilters state={state} control={filtering} />
       </Paper>
 
       <Paper variant="outlined" sx={{ overflow: "hidden" }}>
@@ -164,14 +125,26 @@ export function ProjectManagementPage({
           <Table stickyHeader size="small" sx={{ minWidth: 980 }}>
             <TableHead>
               <TableRow>
-                <TableCell sx={{ bgcolor: "#EAF1F2", width: 140 }}>Mã dự án</TableCell>
-                <TableCell sx={{ bgcolor: "#EAF1F2", minWidth: 280 }}>Dự án</TableCell>
-                <TableCell sx={{ bgcolor: "#EAF1F2", minWidth: 150 }}>Bộ phận</TableCell>
-                <TableCell sx={{ bgcolor: "#EAF1F2", minWidth: 150 }}>Phân loại</TableCell>
-                <TableCell sx={{ bgcolor: "#EAF1F2", minWidth: 150 }}>Người phụ trách</TableCell>
-                <TableCell sx={{ bgcolor: "#EAF1F2", width: 130 }}>Hạn hoàn thành</TableCell>
-                <TableCell align="right" sx={{ bgcolor: "#EAF1F2", width: 100 }}>
-                  Thao tác
+                <TableCell sx={{ bgcolor: "#EAF1F2", minWidth: 280 }}>
+                  {projectInformationLabel(state, "name", "Tên dự án")}
+                </TableCell>
+                {visibleRoles.has("strategicMeasureId") && (
+                  <TableCell sx={{ bgcolor: "#EAF1F2", minWidth: 190 }}>
+                    {projectInformationLabel(state, "strategicMeasureId", "Định hướng trọng điểm")}
+                  </TableCell>
+                )}
+                {visibleRoles.has("departmentId") && (
+                  <TableCell sx={{ bgcolor: "#EAF1F2", minWidth: 150 }}>
+                    {projectInformationLabel(state, "departmentId", "Bộ phận")}
+                  </TableCell>
+                )}
+                {visibleRoles.has("owner") && (
+                  <TableCell sx={{ bgcolor: "#EAF1F2", minWidth: 150 }}>
+                    {projectInformationLabel(state, "owner", "Người phụ trách")}
+                  </TableCell>
+                )}
+                <TableCell align="right" sx={{ bgcolor: "#EAF1F2", width: 156 }}>
+                  {t("projects.actionsCol")}
                 </TableCell>
               </TableRow>
             </TableHead>
@@ -190,55 +163,100 @@ export function ProjectManagementPage({
                   sx={{ cursor: "pointer", "&:last-child td": { borderBottom: 0 } }}
                 >
                   <TableCell>
-                    <Typography variant="body2" color="primary.main" sx={{ fontWeight: 750 }}>
-                      {project.code}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
                     <Typography
                       variant="body2"
                       sx={{ fontWeight: 700, whiteSpace: "normal", overflowWrap: "anywhere" }}
                     >
                       {project.name}
                     </Typography>
-                    {project.product && (
-                      <Typography variant="caption" color="text.secondary">
-                        {project.product}
+                    <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                      {[project.category, project.improvementItem].filter(Boolean).join(" · ")}
+                    </Typography>
+                    {project.targetName && (
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ display: "block" }}
+                      >
+                        {project.targetName}
                       </Typography>
                     )}
+                    {project.targetCode && (
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ display: "block" }}
+                      >
+                        {project.targetCode}
+                      </Typography>
+                    )}
+                    {project.templateId && templateLabelById.has(project.templateId) && (
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={t("projects.templateChip", {
+                          label: templateLabelById.get(project.templateId) ?? "",
+                        })}
+                        sx={{ mt: 0.5, height: 22 }}
+                      />
+                    )}
                   </TableCell>
-                  <TableCell>{project.department || "—"}</TableCell>
-                  <TableCell>{project.category || "—"}</TableCell>
-                  <TableCell>{project.owner || "—"}</TableCell>
-                  <TableCell>{project.deadline || "—"}</TableCell>
+                  {visibleRoles.has("strategicMeasureId") && (
+                    <TableCell>{project.strategicMeasure || "—"}</TableCell>
+                  )}
+                  {visibleRoles.has("departmentId") && (
+                    <TableCell>{project.department || "—"}</TableCell>
+                  )}
+                  {visibleRoles.has("owner") && <TableCell>{project.owner || "—"}</TableCell>}
                   <TableCell align="right">
-                    <Button
-                      size="small"
-                      endIcon={<ArrowForwardRounded />}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onOpenProject(project.id);
-                      }}
-                    >
-                      Mở
-                    </Button>
+                    <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end", alignItems: "center" }}>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        endIcon={<ArrowForwardRounded />}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onOpenProject(project.id);
+                        }}
+                      >
+                        {t("common.open")}
+                      </Button>
+                      <Tooltip title={t("projects.deleteTooltip")}>
+                        <span>
+                          <IconButton
+                            color="error"
+                            size="small"
+                            aria-label={`${t("projects.deleteTooltip")} ${project.name}`}
+                            disabled={busy}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setDeleteTarget(project);
+                            }}
+                          >
+                            <DeleteOutlineRounded fontSize="small" />
+                          </IconButton>
+                        </span>
+                      </Tooltip>
+                    </Stack>
                   </TableCell>
                 </TableRow>
               ))}
               {!filteredProjects.length && (
                 <TableRow>
-                  <TableCell colSpan={7} sx={{ py: 8, textAlign: "center" }}>
+                  <TableCell colSpan={columnCount} sx={{ py: 8, textAlign: "center" }}>
                     <Typography variant="h6">
-                      {projects.length ? "Không tìm thấy dự án phù hợp" : "Năm này chưa có dự án"}
+                      {projects.length
+                        ? t("projects.emptyFilteredTitle")
+                        : t("projects.emptyYearTitle")}
                     </Typography>
                     <Typography color="text.secondary" sx={{ mt: 0.5, mb: 2 }}>
                       {projects.length
-                        ? "Hãy thay đổi hoặc xóa bộ lọc để xem lại danh sách."
-                        : "Tạo dự án đầu tiên để bắt đầu nhập dữ liệu."}
+                        ? t("projects.emptyFilteredDesc")
+                        : t("projects.emptyYearDesc")}
                     </Typography>
                     {projects.length ? (
-                      <Button variant="outlined" onClick={clearFilters}>
-                        Xóa bộ lọc
+                      <Button variant="outlined" onClick={filtering.reset}>
+                        {t("common.resetFilters")}
                       </Button>
                     ) : (
                       <Button
@@ -246,7 +264,7 @@ export function ProjectManagementPage({
                         startIcon={<AddRounded />}
                         onClick={() => setCreating(true)}
                       >
-                        Thêm dự án
+                        {t("projects.addProject")}
                       </Button>
                     )}
                   </TableCell>
@@ -257,6 +275,23 @@ export function ProjectManagementPage({
         </Box>
       </Paper>
 
+      <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(null)}>
+        <DialogTitle>{t("projects.deleteTitle")}</DialogTitle>
+        <DialogContent>
+          <Typography>{deleteTarget?.name}</Typography>
+          <Typography color="text.secondary" sx={{ mt: 1 }}>
+            {t("projects.deleteDesc")}
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteTarget(null)} disabled={busy}>
+            {t("common.cancel")}
+          </Button>
+          <Button color="error" variant="contained" onClick={confirmDelete} disabled={busy}>
+            {t("projects.deleteTooltip")}
+          </Button>
+        </DialogActions>
+      </Dialog>
       {creating && (
         <CreateProjectDialog
           onClose={() => setCreating(false)}

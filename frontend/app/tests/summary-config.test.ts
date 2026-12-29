@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { createSeedState } from "../data/seed";
+import { createSeedState } from "../../test-data/seed";
 import { monthlyFieldForSummaryMetric } from "../domain/metadata";
 import { FormulaEngine } from "../formula/formula-engine";
 import { parseFormula } from "../formula/parser";
-import { migrateState } from "../repositories/local-storage-repository";
 
 describe("cấu hình tổng hợp", () => {
   it("ghi đè Không tổng hợp loại dự án khỏi chỉ tiêu kế thừa từ mẫu", () => {
@@ -147,33 +146,19 @@ describe("cấu hình tổng hợp", () => {
         formula.metricId === "savingUsd" &&
         formula.columnId === "actual",
     );
-    expect(cumulativeTotal?.formula.ast).toMatchObject({
-      kind: "function",
-      args: [expect.objectContaining({ period: { kind: "ytd" }, projectScope: "filtered" })],
+    expect(cumulativeTotal?.formula.ast).toMatchObject({ kind: "binary", operator: "+" });
+    if (cumulativeTotal?.formula.ast.kind !== "binary")
+      throw new Error("Công thức lũy kế chưa phải phép cộng theo tháng.");
+    expect(cumulativeTotal.formula.ast.right).toMatchObject({
+      kind: "summaryReference",
+      summaryId: "summary-row-total",
+      period: { kind: "current" },
     });
-  });
-
-  it("schema 23 thiếu dữ liệu được bổ sung dòng lũy kế mà không sửa dòng tổng cộng", () => {
-    const legacy = createSeedState();
-    legacy.schemaVersion = 23;
-    legacy.summaryRows = legacy.summaryRows.filter((row) => row.code !== "cumulativeTotal");
-    legacy.summaryFormulas = legacy.summaryFormulas.filter(
-      (formula) => formula.summaryId !== "summary-row-cumulative",
-    );
-
-    const migrated = migrateState(legacy);
-
-    expect(migrated.summaryRows.some((row) => row.code === "grandTotal")).toBe(true);
-    expect(migrated.summaryRows.some((row) => row.code === "cumulativeTotal")).toBe(true);
-    expect(
-      migrated.summaryFormulas.some(
-        (formula) =>
-          formula.summaryId === "summary-row-cumulative" &&
-          formula.formula.ast.kind === "function" &&
-          formula.formula.ast.args[0]?.kind === "metricReference" &&
-          formula.formula.ast.args[0].period?.kind === "ytd",
-      ),
-    ).toBe(true);
+    expect(cumulativeTotal.formula.ast.left).toMatchObject({
+      kind: "summaryReference",
+      summaryId: "summary-row-cumulative",
+      period: { kind: "previous" },
+    });
   });
 
   it("lũy kế hiệu quả bằng tổng các dòng tổng cộng từ T1 đến tháng hiện tại", () => {
@@ -296,12 +281,22 @@ describe("cấu hình tổng hợp", () => {
 
   it("đọc được cú pháp reference tổng hợp và chặn vòng lặp", () => {
     const ast = parseFormula(
-      "[summary:row|summary-row-cumulative|savingUsd|actual] - [summary:row|summary-row-cumulative|savingUsd|plan]",
+      "[summary:row|summary-row-cumulative|savingUsd|actual|current] - [summary:row|summary-row-cumulative|savingUsd|plan|previous]",
     );
     expect(ast).toMatchObject({
       kind: "binary",
-      left: { kind: "summaryReference", summaryKind: "row", columnId: "actual" },
-      right: { kind: "summaryReference", summaryKind: "row", columnId: "plan" },
+      left: {
+        kind: "summaryReference",
+        summaryKind: "row",
+        columnId: "actual",
+        period: { kind: "current" },
+      },
+      right: {
+        kind: "summaryReference",
+        summaryKind: "row",
+        columnId: "plan",
+        period: { kind: "previous" },
+      },
     });
 
     const state = createSeedState();
@@ -325,81 +320,5 @@ describe("cấu hình tổng hợp", () => {
       "actual",
     );
     expect(result).toMatchObject({ state: "Error", errorCode: "CircularDependency" });
-  });
-
-  it("schema 24 được bổ sung dòng chênh lệch lũy kế", () => {
-    const legacy = createSeedState();
-    legacy.schemaVersion = 24;
-    legacy.summaryRows = legacy.summaryRows.filter((row) => row.code !== "cumulativeVariance");
-    legacy.summaryFormulas = legacy.summaryFormulas.filter(
-      (formula) => formula.summaryId !== "summary-row-cumulative-variance",
-    );
-
-    const migrated = migrateState(legacy);
-
-    expect(migrated.summaryRows).toEqual(
-      expect.arrayContaining([expect.objectContaining({ code: "cumulativeVariance" })]),
-    );
-    expect(
-      migrated.summaryFormulas.some(
-        (formula) =>
-          formula.summaryId === "summary-row-cumulative-variance" &&
-          formula.formula.ast.kind === "binary",
-      ),
-    ).toBe(true);
-  });
-
-  it("schema 20 tự bật dòng tổng hợp cho các cột tổng hợp đã có", () => {
-    const legacy = createSeedState();
-    legacy.schemaVersion = 20;
-    legacy.summaryRows = legacy.summaryRows.map((row) => ({
-      ...row,
-      summaryColumnIds: [],
-    }));
-
-    const migrated = migrateState(legacy);
-
-    expect(migrated.summaryRows[0].summaryColumnIds).toEqual(["summary-column-year"]);
-  });
-
-  it("chuyển tổng cộng mặc định của schema 19 sang phạm vi theo bộ lọc", () => {
-    const legacy = createSeedState();
-    legacy.schemaVersion = 19;
-    const formula = legacy.summaryFormulas.find(
-      (item) =>
-        item.targetKind === "row" && item.metricId === "savingUsd" && item.columnId === "actual",
-    )!;
-    const reference = formula.formula.ast.kind === "function" ? formula.formula.ast.args[0] : null;
-    if (reference?.kind === "metricReference") reference.projectScope = "all";
-
-    const migrated = migrateState(legacy);
-    const migratedFormula = migrated.summaryFormulas.find((item) => item.id === formula.id)!;
-    expect(migratedFormula.formula.ast).toMatchObject({
-      kind: "function",
-      args: [expect.objectContaining({ projectScope: "filtered" })],
-    });
-  });
-
-  it("chuyển cấu hình schema 18 sang công thức tổng hợp mà không làm mất dữ liệu cũ", () => {
-    const current = createSeedState();
-    const legacy = { ...structuredClone(current), schemaVersion: 18 } as Record<string, unknown>;
-    delete legacy.summaryFormulas;
-    legacy.summaryRows = current.summaryRows.map((row) => ({
-      ...row,
-      fieldAggregations: { savingUsd: "sum" },
-    }));
-
-    const migrated = migrateState(legacy);
-
-    expect(migrated.projects).toHaveLength(current.projects.length);
-    expect(migrated.summaryColumns[0]?.label).toBe("Tổng năm");
-    expect(
-      migrated.summaryFormulas.some(
-        (formula) =>
-          formula.targetKind === "row" &&
-          formula.metricId === "savingUsd" &&
-          formula.columnId === "actual",
-      ),
-    ).toBe(true);
   });
 });

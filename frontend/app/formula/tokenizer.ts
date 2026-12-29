@@ -49,11 +49,13 @@ export function tokenize(source: string): Token[] {
       const match = source.slice(index).match(/^[A-Za-z_][A-Za-z0-9_]*/)!;
       const value = match[0];
       const nextCharacter = source.slice(index + value.length).trimStart()[0];
+      const prev = tokens[tokens.length - 1];
+      const afterOperand =
+        prev != null && ["number", "string", "reference", "rparen"].includes(prev.type);
+      const isLogicalOperator =
+        ["AND", "OR"].includes(value.toUpperCase()) && (afterOperand || nextCharacter !== "(");
       tokens.push({
-        type:
-          ["AND", "OR"].includes(value.toUpperCase()) && nextCharacter !== "("
-            ? "operator"
-            : "identifier",
+        type: isLogicalOperator ? "operator" : "identifier",
         value: value.toUpperCase(),
       });
       index += value.length;

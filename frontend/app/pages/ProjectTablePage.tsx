@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState, useTransition } from "react";
+import { ProjectFilters, useProjectFiltering } from "../components/projects/ProjectFilters";
+import { projectInformationLabel } from "../domain/project-information";
+import { useCalculationScope } from "../context/kkv-context";
+import { useMemo, useState } from "react";
 import {
   Box,
   Button,
-  MenuItem,
   Stack,
   Table,
   TableBody,
@@ -10,11 +12,17 @@ import {
   TableFooter,
   TableHead,
   TableRow,
-  TextField,
   Typography,
 } from "@mui/material";
+import DownloadRounded from "@mui/icons-material/DownloadRounded";
 import OpenInNewRounded from "@mui/icons-material/OpenInNewRounded";
+import AttachFileRounded from "@mui/icons-material/AttachFileRounded";
 import { useKkv } from "../context/kkv-context";
+import { useToast } from "../context/toast-context";
+import { useI18n, useLocalizedState } from "../i18n/i18n-context";
+import { workspaceApi, type SummaryTableExportOptions } from "../services/workspace-api";
+import { ExportSummaryDialog } from "../components/projects/ExportSummaryDialog";
+import { QuickProjectDocumentsDialog } from "../components/projects/QuickProjectDocumentsDialog";
 import {
   buildProjectFieldColumns,
   calendarValue,
@@ -23,12 +31,11 @@ import {
   monthlyFieldAllowsColumn,
   effectiveMonthlySummaryMetricId,
   numericValueNotes,
-  projectFieldForSummaryColumn,
-  projectMonthlyFieldConfig,
-  projectsForYear,
+  projectFieldsForSummaryColumn,
+  richTextToPlainText,
   summaryMetricAsField,
 } from "../domain/metadata";
-import { FormulaEngine } from "../formula/formula-engine";
+import { CalculationReader as FormulaEngine } from "../services/calculation-reader";
 import { TableWorkspace } from "../components/table-workspace/TableWorkspace";
 import {
   buildFormulaHoverContent,
@@ -42,54 +49,26 @@ import type {
 import { formulaErrorLabel } from "../domain/field-labels";
 import { FieldValueDisplay } from "../components/dynamic-fields/FieldValueDisplay";
 import { astToBusinessExpression } from "../formula/ast-utils";
+import { translateUi } from "../i18n/ui-translate";
 
 interface ProjectTableModel {
   rows: number[];
   monthlyFields: ProjectFieldDefinition[];
   monthlyFieldsByRow: Map<number, ProjectFieldDefinition[]>;
   monthlyFieldsByRowAndColumn: Map<string, ProjectFieldDefinition[]>;
-  projectFieldsByColumnId: Map<string, ProjectFieldDefinition>;
+  projectFieldsByColumnId: Map<string, ProjectFieldDefinition[]>;
 }
 
 const rowColors = ["#FFFFFF", "#FAFCFC", "#F5F9F9"];
-const projectCodeWidth = 120;
-const projectNameWidth = 260;
+const projectNameWidth = 320;
+const strategicMeasureWidth = 190;
+const departmentWidth = 150;
+const targetNameWidth = 240;
+const descriptionWidth = 280;
 const projectFieldWidth = 156;
 const monthlyMetricWidth = 210;
-const frozenProjectWidth = projectCodeWidth + projectNameWidth;
+const frozenProjectWidth = projectNameWidth;
 const primaryHeaderHeight = 46;
-const filterOptions = (values: string[]) =>
-  [...new Set(values.filter(Boolean))].sort((left, right) => left.localeCompare(right, "vi"));
-
-function DebouncedProjectSearch({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const [draft, setDraft] = useState(value);
-  const [, startTransition] = useTransition();
-
-  useEffect(() => setDraft(value), [value]);
-  useEffect(() => {
-    if (draft === value) return;
-    const timeout = window.setTimeout(() => {
-      startTransition(() => onChange(draft));
-    }, 250);
-    return () => window.clearTimeout(timeout);
-  }, [draft, onChange, startTransition, value]);
-
-  return (
-    <TextField
-      size="small"
-      label="Tìm dự án"
-      value={draft}
-      onChange={(event) => setDraft(event.target.value)}
-      placeholder="Mã, tên, sản phẩm hoặc phụ trách"
-    />
-  );
-}
 
 export function ProjectTablePage({
   onOpenProject,
@@ -98,51 +77,77 @@ export function ProjectTablePage({
   onOpenProject: (projectId: string) => void;
   onManageProjects: () => void;
 }) {
-  const { state } = useKkv();
-  const { formulaHoverProps, formulaHoverCard } = useFormulaHoverCard();
-  const allProjects = useMemo(() => projectsForYear(state), [state.projects, state.selectedYear]);
-  const [searchText, setSearchText] = useState("");
-  const [departmentFilter, setDepartmentFilter] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState("");
-  const [ownerFilter, setOwnerFilter] = useState("");
-  const departments = useMemo(
-    () => filterOptions(allProjects.map((project) => project.department)),
-    [allProjects],
-  );
-  const categories = useMemo(
-    () => filterOptions(allProjects.map((project) => project.category)),
-    [allProjects],
-  );
-  const owners = useMemo(
-    () => filterOptions(allProjects.map((project) => project.owner)),
-    [allProjects],
-  );
-  const projects = useMemo(() => {
-    const keyword = searchText.trim().toLocaleLowerCase("vi");
-    return allProjects.filter((project) => {
-      const matchesKeyword =
-        !keyword ||
-        [project.code, project.name, project.product, project.owner]
-          .join(" ")
-          .toLocaleLowerCase("vi")
-          .includes(keyword);
-      return (
-        matchesKeyword &&
-        (!departmentFilter || project.department === departmentFilter) &&
-        (!categoryFilter || project.category === categoryFilter) &&
-        (!ownerFilter || project.owner === ownerFilter)
-      );
-    });
-  }, [allProjects, categoryFilter, departmentFilter, ownerFilter, searchText]);
+  const { state: rawState } = useKkv();
+  const state = useLocalizedState(rawState);
+  const { t, monthLabel } = useI18n();
+  const { showToast } = useToast();
+  const [exporting, setExporting] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [collapseInfoColumns, setCollapseInfoColumns] = useState(false);
+  const [quickDocsProjectId, setQuickDocsProjectId] = useState<string | null>(null);
+  const { formulaHoverProps, formulaHoverCard, suppressFormulaHover } = useFormulaHoverCard();
+  const filtering = useProjectFiltering(state, "table");
+  const { allProjects, projects, hasFilters: hasActiveFilters } = filtering;
   const filteredProjectIds = useMemo(() => projects.map((project) => project.id), [projects]);
+  const exportExcel = async (options: Required<SummaryTableExportOptions>) => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const { blob, fileName } = await workspaceApi.exportSummaryTable(
+        state.selectedYear,
+        hasActiveFilters ? filteredProjectIds : undefined,
+        options,
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setExportDialogOpen(false);
+      showToast(
+        options.mode === "zip" ? t("table.exportZipSuccess") : t("table.exportXlsxSuccess"),
+      );
+    } catch (error) {
+      showToast((error as Error).message, { severity: "error" });
+    } finally {
+      setExporting(false);
+    }
+  };
+  useCalculationScope(filteredProjectIds);
   const engine = useMemo(
     () => new FormulaEngine(state, { filteredProjectIds }),
     [filteredProjectIds, state],
   );
-  const hasActiveFilters = Boolean(searchText || departmentFilter || categoryFilter || ownerFilter);
+  const visibleInfoRoles = useMemo(() => {
+    if (collapseInfoColumns) {
+      return {
+        strategicMeasureId: false,
+        departmentId: false,
+        targetName: false,
+        description: false,
+      };
+    }
+    const visible = new Set(
+      state.projectInformationFields.filter((f) => f.visible).map((f) => f.id),
+    );
+    return {
+      strategicMeasureId: visible.has("strategicMeasureId"),
+      departmentId: visible.has("departmentId"),
+      targetName: visible.has("targetName"),
+      description: visible.has("description"),
+    };
+  }, [collapseInfoColumns, state.projectInformationFields]);
+  const primaryCalendarField = useMemo(
+    () => state.fieldDefinitions.find((item) => item.scope === "calendar" && !item.deletedAt),
+    [state.fieldDefinitions],
+  );
   const summaryProjectColumns = useMemo(
-    () => state.summaryProjectColumns.filter((column) => column.enabled),
-    [state.summaryProjectColumns],
+    () =>
+      collapseInfoColumns ? [] : state.summaryProjectColumns.filter((column) => column.enabled),
+    [collapseInfoColumns, state.summaryProjectColumns],
   );
   const projectFieldColumns = useMemo(
     () => buildProjectFieldColumns(summaryProjectColumns, state.columnGroups),
@@ -155,15 +160,19 @@ export function ProjectTablePage({
       ),
     [projectFieldColumns],
   );
+  const sortedMonthlyColumns = useMemo(
+    () => [...state.monthlyColumns].sort((a, b) => a.sortOrder - b.sortOrder),
+    [state.monthlyColumns],
+  );
   const summaryColumnsById = useMemo(
     () =>
       new Map(
         state.summaryColumns.map((summary) => [
           summary.id,
-          state.monthlyColumns.filter((column) => summary.columnIds.includes(column.id)),
+          sortedMonthlyColumns.filter((column) => summary.columnIds.includes(column.id)),
         ]),
       ),
-    [state.monthlyColumns, state.summaryColumns],
+    [sortedMonthlyColumns, state.summaryColumns],
   );
   const columnsForSummary = (summary: SummaryColumnDefinition) =>
     summaryColumnsById.get(summary.id) ?? [];
@@ -193,10 +202,10 @@ export function ProjectTablePage({
     const models = new Map<string, ProjectTableModel>();
     allProjects.forEach((project) => {
       const monthlyFields = monthlyFieldsForProject(state, project.id);
-      const projectFieldsByColumnId = new Map<string, ProjectFieldDefinition>();
+      const projectFieldsByColumnId = new Map<string, ProjectFieldDefinition[]>();
       orderedProjectColumns.forEach((column) => {
-        const field = projectFieldForSummaryColumn(state, project.id, column.id);
-        if (field) projectFieldsByColumnId.set(column.id, field);
+        const fields = projectFieldsForSummaryColumn(state, project.id, column.id);
+        projectFieldsByColumnId.set(column.id, fields);
       });
 
       const monthlyFieldsByRow = new Map<number, ProjectFieldDefinition[]>();
@@ -228,15 +237,11 @@ export function ProjectTablePage({
   }, [allProjects, orderedProjectColumns, state]);
   const notesFor = (projectId: string, fieldId: string) =>
     valueNotesByProjectField.get(`${projectId}|${fieldId}`);
-  const projectCell = (projectId: string, summaryColumn: SummaryProjectColumnDefinition) => {
-    const field = projectTableModels.get(projectId)?.projectFieldsByColumnId.get(summaryColumn.id);
-    if (!field) {
-      return (
-        <Typography variant="caption" color="text.disabled">
-          Chưa gán
-        </Typography>
-      );
-    }
+  const projectFieldCell = (
+    projectId: string,
+    summaryColumn: SummaryProjectColumnDefinition,
+    field: ProjectFieldDefinition,
+  ) => {
     const evaluationMonth = state.periods.at(-1)?.month ?? 12;
     const evaluationColumn = field.formula?.columnId ?? defaultMonthlyColumnId(state);
     const expression = engine.formulaExpression(
@@ -284,12 +289,28 @@ export function ProjectTablePage({
           <Typography
             variant="caption"
             color="text.secondary"
-            title={`Trường riêng của dự án: ${field.label}`}
+            title={translateUi(`Trường riêng của dự án: ${field.label}`)}
             sx={{ display: "block", whiteSpace: "normal", lineHeight: 1.25 }}
           >
             {field.label}
           </Typography>
         ) : null}
+      </Stack>
+    );
+  };
+  const projectCell = (projectId: string, column: SummaryProjectColumnDefinition) => {
+    const fields = projectTableModels.get(projectId)?.projectFieldsByColumnId.get(column.id) ?? [];
+    if (!fields.length)
+      return (
+        <Typography variant="caption" color="text.disabled">
+          {t("common.unassigned")}
+        </Typography>
+      );
+    return (
+      <Stack spacing={1}>
+        {fields.map((field) => (
+          <Box key={field.id}>{projectFieldCell(projectId, column, field)}</Box>
+        ))}
       </Stack>
     );
   };
@@ -367,7 +388,12 @@ export function ProjectTablePage({
           columnId,
         );
         const value = result.value.kind === "scalar" ? result.value.value : null;
-        const expression = astToBusinessExpression(definition.formula.ast, state, projectId);
+        const expression = astToBusinessExpression(
+          definition.formula.ast,
+          state,
+          projectId,
+          columnId,
+        );
         return (
           <Box
             key={field.id}
@@ -419,9 +445,13 @@ export function ProjectTablePage({
             columnId,
           );
           const value = result.value.kind === "scalar" ? result.value.value : null;
-          const expression = astToBusinessExpression(definition.formula.ast, state)
-            .replaceAll("Từ đầu năm đến tháng này", "Từ đầu năm đến cột hiện tại")
-            .replaceAll("Tháng hiện tại", "Cột hiện tại");
+          const expression = astToBusinessExpression(
+            definition.formula.ast,
+            state,
+            undefined,
+            columnId,
+            month,
+          );
           return (
             <Box
               key={definition.id}
@@ -430,20 +460,34 @@ export function ProjectTablePage({
                   formula: expression,
                   result,
                   state,
-                  projectId: projects[0]?.id,
                   resultField: field,
                 }),
               )}
               sx={{ cursor: "help" }}
             >
-              <Typography variant="caption">{field.label}</Typography>
-              {result.state === "Error" ? (
-                <Typography variant="body2" color="error">
-                  {formulaErrorLabel(result.errorCode)}
+              <Box
+                sx={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  alignItems: "baseline",
+                  columnGap: 0.5,
+                  rowGap: 0.15,
+                  flexWrap: "wrap",
+                }}
+              >
+                <Typography component="span" variant="caption" color="text.secondary">
+                  {field.label}
                 </Typography>
-              ) : (
-                <FieldValueDisplay field={field} value={value} strong />
-              )}
+                {result.state === "Error" ? (
+                  <Typography component="span" variant="body2" color="error">
+                    {formulaErrorLabel(result.errorCode)}
+                  </Typography>
+                ) : (
+                  <Box component="span" sx={{ whiteSpace: "nowrap" }}>
+                    <FieldValueDisplay field={field} value={value} strong />
+                  </Box>
+                )}
+              </Box>
             </Box>
           );
         })}
@@ -478,9 +522,35 @@ export function ProjectTablePage({
             columnId,
           );
           const value = result.value.kind === "scalar" ? result.value.value : null;
-          const expression = astToBusinessExpression(definition.formula.ast, state)
-            .replaceAll("Từ đầu năm đến tháng này", `Cột ${summary.label}`)
-            .replaceAll("Tháng hiện tại", `Cột ${summary.label}`);
+          const summaryColLabel = translateUi(`Cột ${summary.label}`);
+          const hasRelativeMonthStep = (node: unknown): boolean => {
+            if (!node || typeof node !== "object") return false;
+            const n = node as Record<string, unknown>;
+            const period = n.period as { kind?: string } | undefined;
+            if (period?.kind === "previous" || period?.kind === "next" || period?.kind === "offset")
+              return true;
+            if (hasRelativeMonthStep(n.left) || hasRelativeMonthStep(n.right) || hasRelativeMonthStep(n.operand))
+              return true;
+            if (Array.isArray(n.args) && n.args.some(hasRelativeMonthStep)) return true;
+            return false;
+          };
+          const expression = hasRelativeMonthStep(definition.formula.ast)
+            ? astToBusinessExpression(
+                definition.formula.ast,
+                state,
+                undefined,
+                columnId,
+                summary.months.length
+                  ? Math.max(...summary.months)
+                  : (state.periods.at(-1)?.month ?? 12),
+              )
+            : astToBusinessExpression(definition.formula.ast, state, undefined, columnId)
+                .replaceAll(translateUi("Từ đầu năm đến hiện tại"), summaryColLabel)
+                .replaceAll(translateUi("Từ đầu năm đến tháng này"), summaryColLabel)
+                .replaceAll(translateUi("Tháng hiện tại"), summaryColLabel)
+                .replaceAll("Từ đầu năm đến hiện tại", summaryColLabel)
+                .replaceAll("Từ đầu năm đến tháng này", summaryColLabel)
+                .replaceAll("Tháng hiện tại", summaryColLabel);
           return (
             <Box
               key={`${definition.id}-${summary.id}`}
@@ -489,25 +559,50 @@ export function ProjectTablePage({
                   formula: expression,
                   result,
                   state,
-                  projectId: projects[0]?.id,
                   resultField: field,
                 }),
               )}
               sx={{ cursor: "help" }}
             >
-              <Typography variant="caption">{field.label}</Typography>
-              {result.state === "Error" ? (
-                <Typography variant="body2" color="error">
-                  {formulaErrorLabel(result.errorCode)}
+              <Box
+                sx={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  alignItems: "baseline",
+                  columnGap: 0.5,
+                  rowGap: 0.15,
+                  flexWrap: "wrap",
+                }}
+              >
+                <Typography component="span" variant="caption" color="text.secondary">
+                  {field.label}
                 </Typography>
-              ) : (
-                <FieldValueDisplay field={field} value={value} strong />
-              )}
+                {result.state === "Error" ? (
+                  <Typography component="span" variant="body2" color="error">
+                    {formulaErrorLabel(result.errorCode)}
+                  </Typography>
+                ) : (
+                  <Box component="span" sx={{ whiteSpace: "nowrap" }}>
+                    <FieldValueDisplay field={field} value={value} strong />
+                  </Box>
+                )}
+              </Box>
             </Box>
           );
         })}
     </Stack>
   );
+  const computedMinWidth =
+    projectNameWidth +
+    (visibleInfoRoles.strategicMeasureId ? strategicMeasureWidth : 0) +
+    (visibleInfoRoles.departmentId ? departmentWidth : 0) +
+    (visibleInfoRoles.targetName ? targetNameWidth : 0) +
+    (visibleInfoRoles.description ? descriptionWidth : 0) +
+    orderedProjectColumns.reduce((sum, col) => sum + (col.width ?? projectFieldWidth), 0) +
+    monthlyMetricWidth +
+    state.periods.length * state.monthlyColumns.length * 112 +
+    summaryColumns.reduce((sum, item) => sum + columnsForSummary(item).length * 124, 0);
+
   return (
     <Stack spacing={2}>
       <Stack
@@ -515,98 +610,59 @@ export function ProjectTablePage({
         sx={{ justifyContent: "space-between", gap: 1 }}
       >
         <Box>
-          <Typography variant="h4">Bảng tổng hợp KKV</Typography>
+          <Typography variant="h4">{t("table.title")}</Typography>
           <Typography color="text.secondary">
             {hasActiveFilters
-              ? `${projects.length}/${allProjects.length} dự án theo bộ lọc`
-              : `${allProjects.length} dự án`}{" "}
-            · Năm {state.selectedYear} · Số dòng theo cấu hình từng dự án
+              ? t("table.subtitleFiltered", {
+                  shown: projects.length,
+                  total: allProjects.length,
+                  year: state.selectedYear,
+                })
+              : t("table.subtitleAll", {
+                  total: allProjects.length,
+                  year: state.selectedYear,
+                })}
           </Typography>
         </Box>
         <Stack direction="row" sx={{ gap: 1, alignItems: "center" }}>
+          <Button
+            variant="outlined"
+            startIcon={<DownloadRounded />}
+            disabled={exporting || !projects.length}
+            onClick={() => setExportDialogOpen(true)}
+          >
+            {exporting ? t("table.exporting") : t("table.exportExcel")}
+          </Button>
           <Button variant="contained" onClick={onManageProjects}>
-            Quản lý dự án
+            {t("table.manageProjects")}
           </Button>
         </Stack>
       </Stack>
-      <Box
-        sx={{
-          display: "grid",
-          gridTemplateColumns: {
-            xs: "1fr",
-            md: "minmax(220px, 1.6fr) repeat(3, minmax(150px, 1fr)) auto",
-          },
-          gap: 1,
-          alignItems: "start",
-        }}
-      >
-        <DebouncedProjectSearch value={searchText} onChange={setSearchText} />
-        <TextField
-          select
-          size="small"
-          label="Bộ phận"
-          value={departmentFilter}
-          onChange={(event) => setDepartmentFilter(event.target.value)}
-        >
-          <MenuItem value="">Tất cả</MenuItem>
-          {departments.map((value) => (
-            <MenuItem key={value} value={value}>
-              {value}
-            </MenuItem>
-          ))}
-        </TextField>
-        <TextField
-          select
-          size="small"
-          label="Phân loại"
-          value={categoryFilter}
-          onChange={(event) => setCategoryFilter(event.target.value)}
-        >
-          <MenuItem value="">Tất cả</MenuItem>
-          {categories.map((value) => (
-            <MenuItem key={value} value={value}>
-              {value}
-            </MenuItem>
-          ))}
-        </TextField>
-        <TextField
-          select
-          size="small"
-          label="Phụ trách"
-          value={ownerFilter}
-          onChange={(event) => setOwnerFilter(event.target.value)}
-        >
-          <MenuItem value="">Tất cả</MenuItem>
-          {owners.map((value) => (
-            <MenuItem key={value} value={value}>
-              {value}
-            </MenuItem>
-          ))}
-        </TextField>
-        <Button
-          size="small"
-          disabled={!hasActiveFilters}
-          onClick={() => {
-            setSearchText("");
-            setDepartmentFilter("");
-            setCategoryFilter("");
-            setOwnerFilter("");
-          }}
-          sx={{ minHeight: 40, whiteSpace: "nowrap" }}
-        >
-          Xóa bộ lọc
-        </Button>
-      </Box>
+      <ProjectFilters state={state} control={filtering} />
       <TableWorkspace
-        title="Dữ liệu tổng hợp"
-        subtitle="Kéo trực tiếp trên vùng bảng để di chuyển ngang và dọc"
+        title={t("table.workspaceTitle")}
+        subtitle={t("table.workspaceSubtitle")}
         height="calc(100vh - 300px)"
+        onPanStart={suppressFormulaHover}
+        actions={
+          <Button
+            size="small"
+            variant={collapseInfoColumns ? "contained" : "outlined"}
+            onClick={() => setCollapseInfoColumns((prev) => !prev)}
+            sx={{ whiteSpace: "nowrap" }}
+          >
+            {collapseInfoColumns
+              ? translateUi("Hiện thông tin dự án")
+              : translateUi("Thu gọn thông tin dự án")}
+          </Button>
+        }
       >
         <Table
           stickyHeader
           size="small"
           sx={{
-            minWidth: 2800,
+            minWidth: computedMinWidth,
+            mb: 1.5,
             "& td, & th": { borderRight: 1, borderColor: "divider" },
             "& thead th": {
               color: "#274247",
@@ -631,20 +687,6 @@ export function ProjectTablePage({
                   position: "sticky",
                   left: 0,
                   zIndex: 4,
-                  width: projectCodeWidth,
-                  minWidth: projectCodeWidth,
-                  maxWidth: projectCodeWidth,
-                  bgcolor: "#DDEBEC",
-                }}
-              >
-                Mã dự án
-              </TableCell>
-              <TableCell
-                rowSpan={2}
-                sx={{
-                  position: "sticky",
-                  left: projectCodeWidth,
-                  zIndex: 4,
                   width: projectNameWidth,
                   minWidth: projectNameWidth,
                   maxWidth: projectNameWidth,
@@ -652,8 +694,31 @@ export function ProjectTablePage({
                   boxShadow: "2px 0 4px rgba(23,43,48,.08)",
                 }}
               >
-                Dự án
+                {projectInformationLabel(state, "name", "Tên dự án")}
               </TableCell>
+              {visibleInfoRoles.strategicMeasureId && (
+                <TableCell
+                  rowSpan={2}
+                  sx={{ width: strategicMeasureWidth, minWidth: strategicMeasureWidth }}
+                >
+                  {projectInformationLabel(state, "strategicMeasureId", "Định hướng trọng điểm")}
+                </TableCell>
+              )}
+              {visibleInfoRoles.departmentId && (
+                <TableCell rowSpan={2} sx={{ width: departmentWidth, minWidth: departmentWidth }}>
+                  {projectInformationLabel(state, "departmentId", "Bộ phận")}
+                </TableCell>
+              )}
+              {visibleInfoRoles.targetName && (
+                <TableCell rowSpan={2} sx={{ width: targetNameWidth, minWidth: targetNameWidth }}>
+                  {projectInformationLabel(state, "targetName", "Sản phẩm/thiết bị áp dụng")}
+                </TableCell>
+              )}
+              {visibleInfoRoles.description && (
+                <TableCell rowSpan={2} sx={{ width: descriptionWidth, minWidth: descriptionWidth }}>
+                  {projectInformationLabel(state, "description", "Nội dung cải tiến")}
+                </TableCell>
+              )}
               {projectFieldColumns.map((column) =>
                 column.kind === "field" ? (
                   <TableCell
@@ -692,7 +757,7 @@ export function ProjectTablePage({
                   boxShadow: "2px 0 4px rgba(23,43,48,.08)",
                 }}
               >
-                Chỉ tiêu tháng
+                {t("table.monthlyMetricCol")}
               </TableCell>
               {state.periods.map((period) => (
                 <TableCell
@@ -707,13 +772,18 @@ export function ProjectTablePage({
                         : undefined,
                   }}
                 >
-                  T{period.month}
+                  {monthLabel(period.month)}
                   <Typography
                     component="span"
                     variant="caption"
                     sx={{ ml: 0.5, color: "text.secondary" }}
                   >
-                    ({String(calendarValue(state, "workingDays", period.month) ?? "—")} ngày)
+                    (
+                    {String(
+                      calendarValue(state, primaryCalendarField?.id ?? "workingDays", period.month) ??
+                        "—",
+                    )}{" "}
+                    {primaryCalendarField?.suffix || t("detail.dayUnit")})
                   </Typography>
                 </TableCell>
               ))}
@@ -790,47 +860,6 @@ export function ProjectTablePage({
                         position: "sticky",
                         left: 0,
                         zIndex: 1,
-                        width: projectCodeWidth,
-                        minWidth: projectCodeWidth,
-                        maxWidth: projectCodeWidth,
-                        verticalAlign: "middle",
-                        bgcolor: "#FFFFFF",
-                        px: 0.75,
-                        overflow: "hidden",
-                      }}
-                    >
-                      <Button
-                        size="small"
-                        endIcon={<OpenInNewRounded />}
-                        onClick={() => onOpenProject(project.id)}
-                        title={project.code}
-                        sx={{
-                          width: "100%",
-                          minWidth: 0,
-                          px: 0.5,
-                          justifyContent: "space-between",
-                          overflow: "hidden",
-                          "& .MuiButton-endIcon": { ml: 0.25, flexShrink: 0 },
-                        }}
-                      >
-                        <Typography
-                          component="span"
-                          variant="caption"
-                          noWrap
-                          sx={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}
-                        >
-                          {project.code}
-                        </Typography>
-                      </Button>
-                    </TableCell>
-                  )}
-                  {rowPosition === 0 && (
-                    <TableCell
-                      rowSpan={rows.length}
-                      sx={{
-                        position: "sticky",
-                        left: projectCodeWidth,
-                        zIndex: 1,
                         width: projectNameWidth,
                         minWidth: projectNameWidth,
                         maxWidth: projectNameWidth,
@@ -843,32 +872,103 @@ export function ProjectTablePage({
                         wordBreak: "break-word",
                       }}
                     >
-                      <Typography
+                      <Button
+                        size="small"
+                        endIcon={<OpenInNewRounded />}
+                        onClick={() => onOpenProject(project.id)}
                         title={project.name}
                         sx={{
+                          p: 0,
+                          textAlign: "left",
+                          justifyContent: "flex-start",
                           fontWeight: 700,
-                          lineHeight: 1.35,
+                          lineHeight: 1.4,
                           whiteSpace: "normal",
                           overflowWrap: "anywhere",
-                          wordBreak: "break-word",
                         }}
-                        variant="body2"
                       >
                         {project.name}
-                      </Typography>
+                      </Button>
                       <Typography
                         variant="caption"
                         color="text.secondary"
+                        sx={{ display: "block" }}
+                      >
+                        {[project.category, project.improvementItem].filter(Boolean).join(" · ")}
+                      </Typography>
+                      <Button
+                        size="small"
+                        variant="text"
+                        color="inherit"
+                        startIcon={<AttachFileRounded sx={{ fontSize: 15 }} />}
+                        onClick={() => setQuickDocsProjectId(project.id)}
                         sx={{
-                          display: "block",
-                          mt: 0.25,
-                          lineHeight: 1.3,
-                          whiteSpace: "normal",
-                          overflowWrap: "anywhere",
-                          wordBreak: "break-word",
+                          mt: 0.5,
+                          px: 0.75,
+                          py: 0.1,
+                          minHeight: 24,
+                          fontSize: 12,
+                          color: "text.secondary",
+                          "&:hover": { color: "primary.main", bgcolor: "action.hover" },
                         }}
                       >
-                        {project.category} · {project.department}
+                        {translateUi("Tài liệu")}
+                      </Button>
+                    </TableCell>
+                  )}
+                  {rowPosition === 0 && visibleInfoRoles.strategicMeasureId && (
+                    <TableCell
+                      rowSpan={rows.length}
+                      sx={{ width: strategicMeasureWidth, minWidth: strategicMeasureWidth }}
+                    >
+                      {project.strategicMeasure || "—"}
+                    </TableCell>
+                  )}
+                  {rowPosition === 0 && visibleInfoRoles.departmentId && (
+                    <TableCell
+                      rowSpan={rows.length}
+                      sx={{ width: departmentWidth, minWidth: departmentWidth }}
+                    >
+                      {project.department || "—"}
+                    </TableCell>
+                  )}
+                  {rowPosition === 0 && visibleInfoRoles.targetName && (
+                    <TableCell
+                      rowSpan={rows.length}
+                      sx={{
+                        width: targetNameWidth,
+                        minWidth: targetNameWidth,
+                        whiteSpace: "normal",
+                        overflowWrap: "anywhere",
+                      }}
+                    >
+                      {project.targetName || "—"}
+                      {project.targetCode && (
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ display: "block" }}
+                        >
+                          {project.targetCode}
+                        </Typography>
+                      )}
+                    </TableCell>
+                  )}
+                  {rowPosition === 0 && visibleInfoRoles.description && (
+                    <TableCell
+                      rowSpan={rows.length}
+                      sx={{
+                        width: descriptionWidth,
+                        minWidth: descriptionWidth,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <Typography
+                        variant="body2"
+                        noWrap
+                        title={richTextToPlainText(project.description)}
+                      >
+                        {richTextToPlainText(project.description) || "—"}
                       </Typography>
                     </TableCell>
                   )}
@@ -881,7 +981,12 @@ export function ProjectTablePage({
                           <TableCell
                             key={column.id}
                             rowSpan={rows.length}
-                            align={mappedField?.semanticType === "Number" ? "right" : "left"}
+                            align={
+                              mappedField?.length &&
+                              mappedField.every((field) => field.semanticType === "Number")
+                                ? "right"
+                                : "left"
+                            }
                             sx={{
                               width: column.width ?? projectFieldWidth,
                               minWidth: column.width ?? projectFieldWidth,
@@ -957,35 +1062,47 @@ export function ProjectTablePage({
             {!projects.length && (
               <TableRow>
                 <TableCell colSpan={99} sx={{ py: 8, textAlign: "center" }}>
-                  <Typography variant="h6">Năm {state.selectedYear} chưa có dự án</Typography>
-                  <Typography color="text.secondary" sx={{ mb: 2 }}>
-                    Đây là bộ dữ liệu độc lập, không sao chép dự án từ năm khác.
-                  </Typography>
-                  <Button variant="contained" onClick={onManageProjects}>
-                    Mở quản lý dự án
-                  </Button>
+                  {allProjects.length > 0 && hasActiveFilters ? (
+                    <>
+                      <Typography variant="h6">{t("table.emptyFilteredTitle")}</Typography>
+                      <Typography color="text.secondary" sx={{ mb: 2 }}>
+                        {t("table.emptyFilteredDesc", {
+                          year: state.selectedYear,
+                          total: allProjects.length,
+                        })}
+                      </Typography>
+                      <Button variant="outlined" onClick={filtering.reset}>
+                        {t("common.resetFilters")}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Typography variant="h6">
+                        {t("table.emptyYearTitle", { year: state.selectedYear })}
+                      </Typography>
+                      <Typography color="text.secondary" sx={{ mb: 2 }}>
+                        {t("table.emptyYearDesc")}
+                      </Typography>
+                      <Button variant="contained" onClick={onManageProjects}>
+                        {t("table.openProjectManagement")}
+                      </Button>
+                    </>
+                  )}
                 </TableCell>
               </TableRow>
             )}
           </TableBody>
-          <TableFooter>
+          <TableFooter
+            sx={{
+              "& td": { py: 0.75 },
+            }}
+          >
             {summaryRows.map((summaryRow) => (
               <TableRow key={summaryRow.id}>
                 <TableCell
                   sx={{
                     position: "sticky",
                     left: 0,
-                    zIndex: 1,
-                    width: projectCodeWidth,
-                    minWidth: projectCodeWidth,
-                    maxWidth: projectCodeWidth,
-                    bgcolor: "#DDEBEC",
-                  }}
-                />
-                <TableCell
-                  sx={{
-                    position: "sticky",
-                    left: projectCodeWidth,
                     zIndex: 1,
                     width: projectNameWidth,
                     minWidth: projectNameWidth,
@@ -994,6 +1111,18 @@ export function ProjectTablePage({
                     boxShadow: "2px 0 4px rgba(23,43,48,.08)",
                   }}
                 />
+                {visibleInfoRoles.strategicMeasureId && (
+                  <TableCell sx={{ width: strategicMeasureWidth, minWidth: strategicMeasureWidth }} />
+                )}
+                {visibleInfoRoles.departmentId && (
+                  <TableCell sx={{ width: departmentWidth, minWidth: departmentWidth }} />
+                )}
+                {visibleInfoRoles.targetName && (
+                  <TableCell sx={{ width: targetNameWidth, minWidth: targetNameWidth }} />
+                )}
+                {visibleInfoRoles.description && (
+                  <TableCell sx={{ width: descriptionWidth, minWidth: descriptionWidth }} />
+                )}
                 {orderedProjectColumns.map((column) => (
                   <TableCell
                     key={`${summaryRow.id}-${column.id}-project-placeholder`}
@@ -1053,6 +1182,28 @@ export function ProjectTablePage({
         </Table>
       </TableWorkspace>
       {formulaHoverCard}
+      {quickDocsProjectId &&
+        (() => {
+          const docProject = allProjects.find((item) => item.id === quickDocsProjectId);
+          return docProject ? (
+            <QuickProjectDocumentsDialog
+              project={docProject}
+              state={state}
+              onClose={() => setQuickDocsProjectId(null)}
+              onOpenProject={onOpenProject}
+            />
+          ) : null;
+        })()}
+      <ExportSummaryDialog
+        open={exportDialogOpen}
+        year={state.selectedYear}
+        exportedCount={projects.length}
+        totalCount={allProjects.length}
+        isFiltered={hasActiveFilters}
+        exporting={exporting}
+        onClose={() => setExportDialogOpen(false)}
+        onConfirm={(opts) => void exportExcel(opts)}
+      />
     </Stack>
   );
 }

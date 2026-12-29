@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   analyzeParentheses,
   completeMissingClosingParentheses,
+  formulasAreEquivalent,
 } from "../formula/formula-validation";
+import { binary, lit, ref } from "../formula/ast";
 
 describe("kiểm tra dấu ngoặc công thức", () => {
   it("nhận biết công thức đã cân bằng", () => {
@@ -22,5 +24,12 @@ describe("kiểm tra dấu ngoặc công thức", () => {
 
   it("bỏ qua dấu ngoặc nằm trong chuỗi và reference", () => {
     expect(analyzeParentheses('IF(TRUE, "Nội dung (mẫu)", [ref:field(code)])').balanced).toBe(true);
+  });
+
+  it("nhận biết công thức riêng có cùng ý nghĩa với công thức mẫu", () => {
+    const template = binary("*", ref("reduction"), lit(2));
+
+    expect(formulasAreEquivalent(template, binary("*", ref("reduction"), lit(2)))).toBe(true);
+    expect(formulasAreEquivalent(template, binary("*", ref("reduction"), lit(3)))).toBe(false);
   });
 });

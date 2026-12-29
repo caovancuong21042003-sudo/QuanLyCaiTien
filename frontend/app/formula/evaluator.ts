@@ -45,8 +45,8 @@ function mapValues(values: RuntimeValue[], callback: (items: unknown[]) => unkno
   // Scalar được áp dụng lên từng phần tử. Series chỉ được ghép sau khi đã xác nhận
   // cùng trục, và luôn ghép bằng khóa nghiệp vụ thay vì vị trí trong mảng.
   const axis = seriesAxes(values)[0];
+  if (!axis) return scalar(callback(values.map((value) => at(value))));
   const itemKeys = [...new Set(values.flatMap(keys))];
-  if (!axis || !itemKeys.length) return scalar(callback(values.map((value) => at(value))));
   return series(
     axis,
     Object.fromEntries(
@@ -64,8 +64,9 @@ function flattenedValues(inputs: RuntimeValue[]): unknown[] {
 function aggregate(name: string, inputs: RuntimeValue[]): CalculationResult {
   const values = flattenedValues(inputs).filter((item): item is number => typeof item === "number");
   if (name === "COUNT") return valueResult(scalar(values.length), "Number");
-  // Giữ NULL khi toàn bộ nguồn chưa có dữ liệu để bảng phân biệt được "chưa nhập"
-  // với số 0 thật. Đây là quy tắc nghiệp vụ chủ động khác Excel.
+  // SUM theo quy ước Excel: nguồn chỉ có ô trống vẫn cho kết quả số 0.
+  if (name === "SUM" && !values.length) return valueResult(scalar(0), "Number");
+  // Các hàm thống kê còn lại vẫn cần ít nhất một số để không tạo trung bình giả.
   if (!values.length) return valueResult(scalar(null), "Number");
   if (name === "SUM")
     return valueResult(scalar(values.reduce((sum, item) => sum + item, 0)), "Number");
@@ -105,43 +106,42 @@ function evaluateBinaryValue(
   left: unknown,
   right: unknown,
 ): { value: unknown; error?: "InvalidType" | "DivideByZero" } {
-  // NULL chủ động lan truyền; muốn dùng giá trị thay thế phải viết COALESCE rõ ràng.
-  if (left == null || right == null) return { value: null };
-  if (
-    ["+", "-", "*", "/", "^"].includes(operator) &&
-    (typeof left !== "number" || typeof right !== "number")
-  )
+  const arithmetic = ["+", "-", "*", "/", "^"].includes(operator);
+  const normalizedLeft = arithmetic && left == null ? 0 : left;
+  const normalizedRight = arithmetic && right == null ? 0 : right;
+  if (normalizedLeft == null || normalizedRight == null) return { value: null };
+  if (arithmetic && (typeof normalizedLeft !== "number" || typeof normalizedRight !== "number"))
     return { value: null, error: "InvalidType" };
-  if (operator === "/" && right === 0) return { value: null, error: "DivideByZero" };
-  if (operator === "^" && left === 0 && (right as number) < 0)
+  if (operator === "/" && normalizedRight === 0) return { value: null, error: "DivideByZero" };
+  if (operator === "^" && normalizedLeft === 0 && (normalizedRight as number) < 0)
     return { value: null, error: "DivideByZero" };
   switch (operator) {
     case "+":
-      return { value: (left as number) + (right as number) };
+      return { value: (normalizedLeft as number) + (normalizedRight as number) };
     case "-":
-      return { value: (left as number) - (right as number) };
+      return { value: (normalizedLeft as number) - (normalizedRight as number) };
     case "*":
-      return { value: (left as number) * (right as number) };
+      return { value: (normalizedLeft as number) * (normalizedRight as number) };
     case "/":
-      return { value: (left as number) / (right as number) };
+      return { value: (normalizedLeft as number) / (normalizedRight as number) };
     case "^":
-      return { value: (left as number) ** (right as number) };
+      return { value: (normalizedLeft as number) ** (normalizedRight as number) };
     case ">":
-      return { value: left > right };
+      return { value: normalizedLeft > normalizedRight };
     case ">=":
-      return { value: left >= right };
+      return { value: normalizedLeft >= normalizedRight };
     case "<":
-      return { value: left < right };
+      return { value: normalizedLeft < normalizedRight };
     case "<=":
-      return { value: left <= right };
+      return { value: normalizedLeft <= normalizedRight };
     case "=":
-      return { value: left === right };
+      return { value: normalizedLeft === normalizedRight };
     case "!=":
-      return { value: left !== right };
+      return { value: normalizedLeft !== normalizedRight };
     case "AND":
-      return { value: Boolean(left) && Boolean(right) };
+      return { value: Boolean(normalizedLeft) && Boolean(normalizedRight) };
     case "OR":
-      return { value: Boolean(left) || Boolean(right) };
+      return { value: Boolean(normalizedLeft) || Boolean(normalizedRight) };
   }
 }
 
@@ -277,7 +277,6 @@ export function evaluateAst(ast: FormulaAst, context: EvaluationContext): Calcul
   if (hasIncompatibleSeriesAxes(inputs))
     return errorResult("IncompatibleSeriesAxis", args[0]?.semanticType ?? "Number", trace);
   const result = mapValues(inputs, (values) => {
-    if (name === "COALESCE") return values.find((item) => item != null) ?? null;
     if (name === "IF") return values[0] == null ? null : values[0] ? values[1] : values[2];
     if (name === "AND") return values.every(Boolean);
     if (name === "OR") return values.some(Boolean);
@@ -301,7 +300,6 @@ export function evaluateAst(ast: FormulaAst, context: EvaluationContext): Calcul
     return null;
   });
   const supported = [
-    "COALESCE",
     "IF",
     "AND",
     "OR",
@@ -315,8 +313,11 @@ export function evaluateAst(ast: FormulaAst, context: EvaluationContext): Calcul
     "ABS",
   ];
   if (!supported.includes(name)) return errorResult("InvalidFormula", "Number", trace);
-  const semanticType = ["AND", "OR", "NOT", "ISBLANK", "ISNUMBER", "ISTEXT"].includes(name)
-    ? "Boolean"
-    : (args[0]?.semanticType ?? "Number");
+  const semanticType =
+    name === "IF"
+      ? (args[1]?.semanticType ?? args[2]?.semanticType ?? "Number")
+      : ["AND", "OR", "NOT", "ISBLANK", "ISNUMBER", "ISTEXT"].includes(name)
+        ? "Boolean"
+        : (args[0]?.semanticType ?? "Number");
   return valueResult(result, semanticType, trace);
 }

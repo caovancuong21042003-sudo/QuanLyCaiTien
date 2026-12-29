@@ -13,6 +13,8 @@ import { CssBaseline, ThemeProvider } from "@mui/material";
 import { appTheme } from "./app-theme";
 import { KkvProvider } from "./context/kkv-context";
 import { ToastProvider } from "./context/toast-context";
+import { I18nProvider } from "./i18n/i18n-context";
+import { translateUi } from "./i18n/ui-translate";
 
 export const links: Route.LinksFunction = () => [
   { rel: "preconnect", href: "https://fonts.googleapis.com" },
@@ -49,26 +51,28 @@ export default function App() {
   return (
     <ThemeProvider theme={appTheme}>
       <CssBaseline />
-      <ToastProvider>
-        <KkvProvider>
-          <Outlet />
-        </KkvProvider>
-      </ToastProvider>
+      <I18nProvider>
+        <ToastProvider>
+          <KkvProvider>
+            <Outlet />
+          </KkvProvider>
+        </ToastProvider>
+      </I18nProvider>
     </ThemeProvider>
   );
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
-  let message = "Đã xảy ra lỗi";
-  let details = "Hệ thống gặp lỗi ngoài dự kiến.";
+  let message = translateUi("Đã xảy ra lỗi");
+  let details = translateUi("Hệ thống gặp lỗi ngoài dự kiến.");
   let stack: string | undefined;
 
   if (isRouteErrorResponse(error)) {
-    message = error.status === 404 ? "404" : "Lỗi";
+    message = error.status === 404 ? "404" : translateUi("Lỗi");
     details =
       error.status === 404
-        ? "Không tìm thấy trang được yêu cầu."
-        : `Yêu cầu không thể hoàn tất (mã ${error.status}).`;
+        ? translateUi("Không tìm thấy trang được yêu cầu.")
+        : translateUi(`Yêu cầu không thể hoàn tất (mã ${error.status}).`);
   } else if (import.meta.env.DEV && error && error instanceof Error) {
     details = error.message;
     stack = error.stack;

@@ -152,6 +152,8 @@ export interface ProjectTemplateFieldItem {
  */
 export interface ProjectFieldTemplateItem {
   fieldId: string;
+  /** Field phụ thuộc ẩn vẫn được mẫu quản lý nhưng không hiển thị thành dòng nhập liệu. */
+  visible?: boolean;
   displayLabel?: string;
   displaySuffix?: string;
   allowedColumnIds: string[];
@@ -195,19 +197,61 @@ export interface ProjectFieldTemplate {
   disabledFormulaKeys?: string[];
 }
 
-export interface Project {
+export type ProjectCatalogKind = "category" | "strategicMeasure" | "improvementItem" | "department";
+export interface ProjectCatalogItem {
   id: string;
-  year: number;
+  kind: ProjectCatalogKind;
   code: string;
+  label: string;
+  parentId?: string | null;
+  sortOrder: number;
+  enabled: boolean;
+}
+export type ProjectInformationRole =
+  | "name"
+  | "categoryId"
+  | "strategicMeasureId"
+  | "improvementItemId"
+  | "departmentId"
+  | "owner"
+  | "startMonth"
+  | "targetName"
+  | "targetCode"
+  | "description";
+export interface ProjectInformationField {
+  id: ProjectInformationRole;
+  label: string;
+  section: "classification" | "target" | "description";
+  displayMode: "text" | "multiline" | "richText" | "select";
+  sortOrder: number;
+  visible: boolean;
+  required: boolean;
+}
+export interface Project {
+  /** Names entered in the form, resolved to catalog IDs atomically on save. */
+  catalogDrafts?: Partial<
+    Record<"categoryId" | "strategicMeasureId" | "improvementItemId" | "departmentId", string>
+  >;
+  id: string;
+  /** Phiên bản SQL Server dùng phát hiện cập nhật đồng thời. */
+  version?: string;
+  year: number;
   name: string;
+  categoryId: string | null;
+  strategicMeasureId: string | null;
+  improvementItemId: string | null;
+  departmentId: string | null;
+  /** Labels resolved by the API; edits reference catalog IDs. */
   category: string;
+  /** Nhóm định hướng cấp cao, ví dụ Nâng cao năng suất hoặc Tiết kiệm năng lượng. */
+  strategicMeasure: string;
+  /** Hạng mục cải tiến cụ thể nằm dưới biện pháp trọng điểm. */
+  improvementItem: string;
   department: string;
   owner: string;
-  deadline: string;
-  product: string;
+  targetName: string;
+  targetCode: string;
   description: Record<string, unknown>;
-  notes: Record<string, unknown>;
-  targetReason: Record<string, unknown>;
   startMonth: number;
   /** Mẫu đang được kế thừa; bố cục có thể chỉnh riêng nhưng công thức mẫu vẫn dùng chung. */
   templateId?: string;
@@ -343,7 +387,6 @@ export interface ChartDefinition {
   height: "small" | "medium" | "large";
   orientation?: "vertical" | "horizontal" | "auto";
   categorySort?: "source" | "valueDesc" | "valueAsc";
-  projectLabel?: "code" | "name" | "codeAndName";
   topN?: number;
   groupRemainder?: boolean;
   /** Chỉ ảnh hưởng các chuỗi được vẽ dạng cột. Dữ liệu cũ mặc định là cột cạnh nhau. */
@@ -353,8 +396,8 @@ export interface ChartDefinition {
 }
 
 export interface KkvState {
-  // schemaVersion thuộc dữ liệu đã lưu và phải tăng mỗi khi có migration cấu trúc lưu trữ.
-  schemaVersion: number;
+  projectCatalogItems: ProjectCatalogItem[];
+  projectInformationFields: ProjectInformationField[];
   selectedYear: number;
   availableYears: number[];
   projects: Project[];

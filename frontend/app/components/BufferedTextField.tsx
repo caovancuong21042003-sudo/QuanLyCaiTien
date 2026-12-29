@@ -5,6 +5,7 @@ type BufferedTextFieldProps = Omit<TextFieldProps, "value" | "onChange" | "onBlu
   value: unknown;
   onCommit: (value: string) => void;
   commitDelay?: number;
+  formatDisplay?: (value: string) => string;
 };
 
 const inputText = (value: unknown) => (value == null ? "" : String(value));
@@ -17,10 +18,12 @@ export function BufferedTextField({
   value,
   onCommit,
   commitDelay = 450,
+  formatDisplay,
   onFocus,
   ...props
 }: BufferedTextFieldProps) {
   const [draft, setDraft] = useState(() => inputText(value));
+  const [showRawValue, setShowRawValue] = useState(false);
   const draftRef = useRef(draft);
   const committedRef = useRef(inputText(value));
   const focusedRef = useRef(false);
@@ -64,9 +67,10 @@ export function BufferedTextField({
   return (
     <TextField
       {...props}
-      value={draft}
+      value={formatDisplay && !showRawValue ? formatDisplay(draft) : draft}
       onFocus={(event) => {
         focusedRef.current = true;
+        if (formatDisplay) setShowRawValue(true);
         onFocus?.(event);
       }}
       onChange={(event) => {
@@ -78,6 +82,7 @@ export function BufferedTextField({
       }}
       onBlur={() => {
         focusedRef.current = false;
+        if (formatDisplay) setShowRawValue(false);
         commit(draftRef.current);
       }}
     />

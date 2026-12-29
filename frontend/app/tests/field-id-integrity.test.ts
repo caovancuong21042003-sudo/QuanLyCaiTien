@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSeedState, DEMO_YEAR } from "../data/seed";
+import { createSeedState, DEMO_YEAR } from "../../test-data/seed";
 import type { ProjectFieldDefinition } from "../domain/types";
 import { binary, lit, ref, type FormulaAst } from "../formula/ast";
 import { metricReferencesInAst, referencesInAst } from "../formula/ast-utils";

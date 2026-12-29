@@ -4,8 +4,8 @@ export type FormulaErrorCode =
   | "InvalidType"
   | "IncompatibleSeriesAxis"
   | "MissingField"
-  | "CircularDependency"
-  | "OutOfPeriodRange";
+  | "AmbiguousMetricMapping"
+  | "CircularDependency";
 
 export type SeriesAxis = "month" | "project" | "projectMonth";
 

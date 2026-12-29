@@ -1,17 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { createSeedState, EXCEL_2026_SOURCE_ROW_ORDER } from "../data/seed";
+import { createSeedState } from "../../test-data/seed";
 import { effectiveProjectSummaryColumn, projectFieldsForProject } from "../domain/metadata";
-import { PROJECT_FIELD_BLUEPRINTS } from "../domain/project-field-blueprints";
+import { PROJECT_FIELD_BLUEPRINTS } from "../../test-data/project-field-blueprints";
 
 describe("dữ liệu mẫu theo schema kế thừa", () => {
-  it("giữ đúng số dự án lấy từ sheet Excel", () => {
+  it("chỉ có bốn dự án minh họa rõ ba kiểu cấu hình", () => {
     const state = createSeedState();
-    expect(state.projects).toHaveLength(EXCEL_2026_SOURCE_ROW_ORDER.length);
+    expect(state.projects).toHaveLength(4);
+    expect(state.projects.filter((project) => project.templateId === "quality")).toHaveLength(2);
+    expect(state.projects.filter((project) => project.templateId === "cycle")).toHaveLength(1);
+    expect(state.projects.filter((project) => !project.templateId)).toHaveLength(1);
   });
 
   it("chỉ lưu một bộ định nghĩa thông tin dự án dùng chung", () => {
     const state = createSeedState();
-    const projectFields = state.fieldDefinitions.filter((field) => field.scope === "project");
+    const projectFields = state.fieldDefinitions.filter(
+      (field) => field.scope === "project" && field.ownerType === "library",
+    );
 
     expect(projectFields.map((field) => field.id)).toEqual(
       PROJECT_FIELD_BLUEPRINTS.map((field) => field.id),
@@ -28,12 +33,16 @@ describe("dữ liệu mẫu theo schema kế thừa", () => {
     );
   });
 
-  it("nhãn nghiệp vụ riêng vẫn được phân giải qua override", () => {
+  it("dự án tự cấu hình chỉ nhìn thấy các trường riêng của chính nó", () => {
     const state = createSeedState();
-    const project = state.projects.find((item) => item.code === "AMR-MATERIAL")!;
+    const project = state.projects.find((item) => item.id === "project-4")!;
     const fields = projectFieldsForProject(state, project.id);
 
-    expect(fields.some((field) => field.label.includes("Nhân lực"))).toBe(true);
+    expect(fields.map((field) => field.label)).toEqual([
+      "Mức tiêu thụ hiện tại",
+      "Mức tiêu thụ mục tiêu",
+      "Đơn giá điện",
+    ]);
   });
 
   it("cột tổng hợp là vị trí hiển thị riêng, không phải bản sao field", () => {

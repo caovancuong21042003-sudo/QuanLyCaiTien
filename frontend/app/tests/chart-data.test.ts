@@ -1,11 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { createSeedState } from "../data/seed";
-import { buildChartData } from "../domain/chart-data";
+import { createSeedState } from "../../test-data/seed";
+import { buildChartData as readChartData } from "../domain/chart-data";
+import { FormulaEngine } from "../formula/formula-engine";
+const buildChartData: typeof readChartData = (state, chart, projects) =>
+  readChartData(
+    state,
+    chart,
+    projects,
+    new FormulaEngine(state, { filteredProjectIds: projects.map((p) => p.id) }),
+  );
 import type { ChartDefinition } from "../domain/types";
-import { migrateState } from "../repositories/local-storage-repository";
-import { createChartDefinition } from "../pages/ChartsPage";
+import { createChartDefinition } from "../domain/chart-definition";
+import { attachServerCalculations } from "../services/calculation-cache";
+import { scalar, valueResult } from "../domain/calculation-result";
 
 describe("chart data", () => {
+  it("biểu đồ đọc đúng kết quả backend theo bộ lọc", () => {
+    const state = createSeedState();
+    const chart = state.chartDefinitions.find((item) => item.id === "chart-monthly-saving")!;
+    const projects = state.projects.slice(0, 1);
+    const key = `summary-row-month|${chart.series[0].summaryRowId}|${chart.series[0].metricId}|${state.selectedYear}|1|${chart.series[0].columnId}`;
+    attachServerCalculations(
+      state,
+      { [key]: valueResult(scalar(12345)) },
+      projects.map((project) => project.id),
+    );
+    expect(buildChartData(state, chart, projects).series[0].values[0]).toBe(12345);
+  });
   it("lưu columnId khi tạo biểu đồ mới, không lưu mã kỹ thuật của cột", () => {
     const state = createSeedState();
     state.monthlyColumns.unshift({
@@ -91,7 +112,7 @@ describe("chart data", () => {
     const data = buildChartData(state, chart, projects);
 
     expect(data.categories.map((item) => item.key)).toEqual(projects.map((item) => item.id));
-    expect(data.categories.map((item) => item.label)).toEqual(projects.map((item) => item.code));
+    expect(data.categories.map((item) => item.label)).toEqual(projects.map((item) => item.name));
   });
 
   it("compares annual summary values by project and sorts them by value", () => {
@@ -137,110 +158,5 @@ describe("chart data", () => {
 
     expect(data.series[0].prefix).toBe("$");
     expect(data.series[0].suffix).toBe("USD");
-  });
-
-  it("reproduces the Excel monthly and cumulative saving chart", () => {
-    const state = createSeedState();
-    const chart = state.chartDefinitions.find((item) => item.id === "chart-excel-saving-combo")!;
-    const projects = state.projects.filter((project) => project.year === state.selectedYear);
-
-    const data = buildChartData(state, chart, projects);
-    const expectedMonthlyPlan = [
-      2001.9271111111111, 2389.121111111111, 3786.555895555555, 5522.321717777777,
-      9406.518895694444, 12063.248095694444, 16360.936031631943, 23155.331324965275,
-      23927.059124965275, 30074.78692496528, 31635.94992496528, 37333.164644965276,
-    ];
-    const expectedMonthlyActual = [
-      2726.084133333333, 898.9766666666665, 2241.1615730511107, 4281.436760064444,
-      6578.243476426666, 7884.393713226667, 12989.215804000001, 0, 0, 0, 0, 0,
-    ];
-
-    expect(state.projects).toHaveLength(48);
-    expect(data.categories).toHaveLength(12);
-    expect(data.series).toHaveLength(4);
-    expectedMonthlyPlan.forEach((value, index) => {
-      expect(data.series[0].values[index]).toBeCloseTo(value, 8);
-    });
-    expectedMonthlyActual.forEach((value, index) => {
-      expect(data.series[1].values[index]).toBeCloseTo(value, 8);
-    });
-    expect(data.series[2].values[11]).toBeCloseTo(197656.92080340278, 8);
-    expect(data.series[3].values[11]).toBeCloseTo(37599.51212676889, 8);
-    expect(chart.series.map((series) => series.renderer)).toEqual([
-      "column",
-      "column",
-      "line",
-      "line",
-    ]);
-    expect(chart.series.map((series) => series.valueAxis)).toEqual([
-      "left",
-      "left",
-      "right",
-      "right",
-    ]);
-  });
-
-  it("adds the chart templates when migrating an existing workspace", () => {
-    const legacy = createSeedState() as unknown as Record<string, unknown>;
-    legacy.schemaVersion = 25;
-    delete legacy.chartDefinitions;
-
-    const migrated = migrateState(legacy);
-
-    expect(migrated.chartDefinitions.map((item) => item.id)).toEqual([
-      "chart-excel-saving-combo",
-      "chart-monthly-saving",
-      "chart-cumulative-saving",
-      "chart-cumulative-variance",
-      "chart-project-saving-comparison",
-      "chart-project-saving-share",
-      "chart-project-detail-monthly-saving",
-      "chart-project-detail-cumulative-saving",
-      "chart-project-detail-production",
-    ]);
-  });
-
-  it("resets customized charts from an obsolete schema", () => {
-    const legacy = createSeedState();
-    legacy.schemaVersion = 26;
-    legacy.chartDefinitions = legacy.chartDefinitions
-      .filter((item) =>
-        ["chart-monthly-saving", "chart-cumulative-saving", "chart-cumulative-variance"].includes(
-          item.id,
-        ),
-      )
-      .map((item) =>
-        item.id === "chart-monthly-saving" ? { ...item, name: "Biểu đồ đã sửa" } : item,
-      );
-
-    const migrated = migrateState(legacy);
-
-    expect(migrated.chartDefinitions).toHaveLength(9);
-    expect(
-      migrated.chartDefinitions.find((item) => item.id === "chart-monthly-saving")?.name,
-    ).not.toBe("Biểu đồ đã sửa");
-    expect(
-      migrated.chartDefinitions.some((item) => item.id === "chart-project-saving-comparison"),
-    ).toBe(true);
-  });
-
-  it("adds the donut template to schema 27 workspaces", () => {
-    const legacy = createSeedState();
-    legacy.schemaVersion = 27;
-    legacy.chartDefinitions = legacy.chartDefinitions.filter((item) =>
-      [
-        "chart-monthly-saving",
-        "chart-cumulative-saving",
-        "chart-cumulative-variance",
-        "chart-project-saving-comparison",
-      ].includes(item.id),
-    );
-
-    const migrated = migrateState(legacy);
-
-    expect(migrated.chartDefinitions).toHaveLength(9);
-    expect(migrated.chartDefinitions.some((item) => item.id === "chart-project-saving-share")).toBe(
-      true,
-    );
   });
 });

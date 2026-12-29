@@ -3,6 +3,8 @@ import { Box, Button, Chip, Stack, Typography } from "@mui/material";
 import DragIndicatorRounded from "@mui/icons-material/DragIndicatorRounded";
 import { buildProjectFieldColumns } from "../../domain/metadata";
 import type { ColumnGroupDefinition, SummaryProjectColumnDefinition } from "../../domain/types";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 export interface ProjectFieldRootOrderItem {
   kind: "field" | "group";
@@ -26,6 +28,7 @@ export function ProjectFieldOrderEditor({
   onReorderChildren,
   onEdit,
 }: ProjectFieldOrderEditorProps) {
+  useI18n();
   const columns = buildProjectFieldColumns(fields, groups, { includeEmptyGroups: true });
   const [draggedRootKey, setDraggedRootKey] = useState<string | null>(null);
   const [dropRootKey, setDropRootKey] = useState<string | null>(null);
@@ -95,13 +98,8 @@ export function ProjectFieldOrderEditor({
 
   return (
     <Box>
-      <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>
-        Thứ tự cột thông tin tổng hợp
-      </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 1.25 }}>
-        Kéo nhóm cha hoặc cột độc lập để đổi thứ tự. Trong mỗi nhóm, kéo riêng các cột con để sắp
-        xếp từ trái sang phải.
-      </Typography>
+      <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>{translateUi("Thứ tự cột thông tin tổng hợp")}</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1.25 }}>{translateUi("Kéo nhóm cha hoặc cột độc lập để đổi thứ tự. Trong mỗi nhóm, kéo riêng các cột con để sắp xếp từ trái sang phải.")}</Typography>
 
       <Stack spacing={1}>
         {columns.map((column, rootIndex) => {
@@ -144,7 +142,7 @@ export function ProjectFieldOrderEditor({
               >
                 <DragIndicatorRounded color="disabled" />
                 <Chip size="small" label={rootIndex + 1} sx={{ minWidth: 36 }} />
-                <Chip size="small" variant="outlined" label="Cột độc lập" />
+                <Chip size="small" variant="outlined" label={translateUi("Cột độc lập")} />
                 <Button
                   color="inherit"
                   onClick={() => onEdit(column.field)}
@@ -194,13 +192,12 @@ export function ProjectFieldOrderEditor({
               >
                 <DragIndicatorRounded color="disabled" />
                 <Chip size="small" label={rootIndex + 1} sx={{ minWidth: 36 }} />
-                <Chip size="small" color="primary" label="Nhóm cha" />
+                <Chip size="small" color="primary" label={translateUi("Nhóm cha")} />
                 <Typography variant="body2" sx={{ fontWeight: 750 }}>
                   {column.group.label}
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  {column.children.length} cột con
-                </Typography>
+                  {column.children.length} {translateUi("cột con")}</Typography>
                 <Typography
                   variant="caption"
                   color="text.secondary"
@@ -259,9 +256,7 @@ export function ProjectFieldOrderEditor({
                   </Box>
                 ))}
                 {!column.children.length && (
-                  <Typography variant="caption" color="text.secondary">
-                    Nhóm này chưa có cột con.
-                  </Typography>
+                  <Typography variant="caption" color="text.secondary">{translateUi("Nhóm này chưa có cột con.")}</Typography>
                 )}
               </Stack>
             </Box>

@@ -1,3 +1,5 @@
+import type { FormulaAst } from "./ast";
+
 export interface ParenthesisAnalysis {
   missingClosingCount: number;
   unexpectedClosingIndexes: number[];
@@ -58,4 +60,9 @@ export function completeMissingClosingParentheses(source: string): {
     source: `${source}${")".repeat(analysis.missingClosingCount)}`,
     addedCount: analysis.missingClosingCount,
   };
+}
+
+/** So sánh ý nghĩa công thức, không phụ thuộc label hiển thị hay ID bản ghi lưu trữ. */
+export function formulasAreEquivalent(left: FormulaAst | undefined, right: FormulaAst) {
+  return Boolean(left) && JSON.stringify(left) === JSON.stringify(right);
 }

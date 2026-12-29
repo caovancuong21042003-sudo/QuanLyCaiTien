@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectFieldDefinition } from "../domain/types";
-import { createSeedState } from "../data/seed";
+import { createSeedState } from "../../test-data/seed";
 import {
   formulaTargetFieldsForProject,
   resolveProjectFormulaTargetId,

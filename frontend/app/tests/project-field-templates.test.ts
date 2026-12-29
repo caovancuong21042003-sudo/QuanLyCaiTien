@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSeedState, CURRENT_SCHEMA_VERSION } from "../data/seed";
+import { createSeedState } from "../../test-data/seed";
 import {
   baseFormulaForProject,
   effectiveProjectSummaryColumn,
@@ -8,12 +8,13 @@ import {
   projectFieldsForProject,
 } from "../domain/metadata";
 import type { ProjectFieldDefinition } from "../domain/types";
-import { migrateState } from "../repositories/local-storage-repository";
 
 describe("kế thừa cấu hình theo mẫu", () => {
   it("chỉ lưu một bộ định nghĩa trường dùng chung thay vì clone theo dự án", () => {
     const state = createSeedState();
-    const projectFields = state.fieldDefinitions.filter((field) => field.scope === "project");
+    const projectFields = state.fieldDefinitions.filter(
+      (field) => field.scope === "project" && field.ownerType === "library",
+    );
 
     expect(projectFields).toHaveLength(new Set(projectFields.map((field) => field.id)).size);
     expect(projectFields.every((field) => field.ownerType === "library")).toBe(true);
@@ -160,17 +161,5 @@ describe("kế thừa cấu hình theo mẫu", () => {
     const field = fieldDefinitionForProject(state, project.id, "savingUsd");
 
     expect(baseFormulaForProject(state, project.id, field, "plan")).toBeDefined();
-  });
-
-  it("schema cũ được reset thẳng thay vì chạy migration tương thích", () => {
-    const state = createSeedState();
-    const migrated = migrateState({
-      ...state,
-      schemaVersion: CURRENT_SCHEMA_VERSION - 1,
-      projects: [],
-    });
-
-    expect(migrated.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
-    expect(migrated.projects.length).toBeGreaterThan(0);
   });
 });

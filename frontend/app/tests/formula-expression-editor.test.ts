@@ -1,11 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { tokenContent } from "../components/formula-builder/FormulaExpressionEditor";
-import { createSeedState } from "../data/seed";
+import { createSeedState } from "../../test-data/seed";
 import { metricRef } from "../formula/ast";
-import { astToTokens, formulaToTokens } from "../formula/ast-utils";
+import { astToTokens, formulaToTokens, periodLabel } from "../formula/ast-utils";
 import { parseFormula } from "../formula/parser";
 
 describe("formula expression editor", () => {
+  it("hiển thị nhãn cả năm giống nhau cho khoảng tháng và danh sách tháng đã chọn", () => {
+    const state = createSeedState();
+    const range = { kind: "range", from: 1, to: 12 } as const;
+    const selected = {
+      kind: "selected",
+      months: state.periods.map((period) => period.month),
+    } as const;
+    const [saved] = astToTokens(metricRef("savingUsd", "plan", range), state);
+    const [inserted] = astToTokens(metricRef("savingUsd", "plan", selected), state);
+
+    expect(saved.label).toBe("[Hiệu quả · Kế hoạch · Tất cả các tháng]");
+    expect(inserted.label).toBe(saved.label);
+    expect(inserted.raw).not.toBe(saved.raw);
+    expect(periodLabel({ kind: "selected", months: [2, 3, 4] })).toBe("Tháng 2–4");
+    expect(periodLabel({ kind: "selected", months: [2, 4, 7] })).toBe("3 tháng đã chọn");
+  });
   it("hiển thị metricReference thành chip nghiệp vụ khi mở lại công thức tổng hợp", () => {
     const state = createSeedState();
     const tokens = astToTokens(
@@ -24,7 +40,7 @@ describe("formula expression editor", () => {
       period: "current",
       projectScope: "filtered",
       rawReference: "metric:savingUsd|plan|current|filtered",
-      label: "[Hiệu quả · Kế hoạch · Tháng hiện tại · Các dự án theo bộ lọc]",
+      label: "[Hiệu quả · Kế hoạch · Tháng hiện tại]",
     });
   });
 
@@ -32,7 +48,7 @@ describe("formula expression editor", () => {
     const content = tokenContent([
       {
         raw: "[metric:savingUsd|actual|ytd|all]",
-        label: "[Hiệu quả · Thực tế · Từ đầu năm đến hiện tại · Tất cả dự án]",
+        label: "[Hiệu quả · Thực tế · Từ đầu năm đến hiện tại]",
       },
     ]);
 

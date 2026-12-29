@@ -36,6 +36,7 @@ export type FormulaAst =
       summaryId: string;
       metricId: string;
       columnId: string;
+      period?: PeriodSelector;
       projectScope?: ProjectScope;
     }
   | {
@@ -65,6 +66,7 @@ export const summaryRef = (
   summaryId: string,
   metricId: string,
   columnId: string,
+  period?: PeriodSelector,
   projectScope?: ProjectScope,
 ): FormulaAst => ({
   kind: "summaryReference",
@@ -72,6 +74,7 @@ export const summaryRef = (
   summaryId,
   metricId,
   columnId,
+  period,
   projectScope,
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSeedState } from "../data/seed";
+import { createSeedState } from "../../test-data/seed";
 import { dependentFormulaLabels } from "../domain/field-deletion";
 import {
   fieldDefinitionForProject,
@@ -67,5 +67,15 @@ describe("xóa mềm trường riêng của dự án", () => {
 
     expect(dependentFormulaLabels(state, source.id, projectId)).toContain(target.label);
     expect(dependentFormulaLabels(state, target.id, projectId)).not.toContain(target.label);
+
+    // Khi trường phụ thuộc đã bị xóa mềm, không được tiếp tục chặn xóa trường nguồn
+    target.deletedAt = "2026-12-26T00:00:00Z";
+    state.projectFormulaOverrides.push({
+      id: "override-deleted-target",
+      projectId,
+      fieldId: target.id,
+      formula: target.formula,
+    });
+    expect(dependentFormulaLabels(state, source.id, projectId)).not.toContain(target.label);
   });
 });

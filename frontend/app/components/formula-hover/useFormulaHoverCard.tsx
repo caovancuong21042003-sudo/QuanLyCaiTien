@@ -8,21 +8,30 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from "react";
-import { Box, Divider, Paper, Popper, Stack, Typography } from "@mui/material";
+import { Box, Button, Divider, Paper, Popper, Stack, Typography } from "@mui/material";
+import ChevronRightRounded from "@mui/icons-material/ChevronRightRounded";
+import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 import type { CalculationResult, TraceEntry } from "../../domain/calculation-result";
 import type { KkvState, NumericValue, ProjectFieldDefinition } from "../../domain/types";
 import {
+  effectiveMonthlyField,
   effectiveProjectField,
   fieldDefinitionForProject,
   formatFieldValue,
   numericValueNotes,
+  summaryMetricAsField,
 } from "../../domain/metadata";
+import { CalculationReader as FormulaEngine } from "../../services/calculation-reader";
+import { useI18n } from "../../i18n/i18n-context";
+import { translateMonth, translateUi } from "../../i18n/ui-translate";
 
 export interface FormulaHoverValue {
   key: string;
   label: string;
   context?: string;
   value: string;
+  formula?: string;
+  children?: FormulaHoverValue[];
 }
 
 export interface FormulaHoverContent {
@@ -58,6 +67,7 @@ interface BuildFormulaHoverContentOptions {
 
 const HOVER_DELAY_MS = 350;
 const HIDE_DELAY_MS = 200;
+const MAX_DEPENDENCY_DEPTH = 5;
 
 function fieldForProject(
   state: KkvState,
@@ -66,17 +76,8 @@ function fieldForProject(
 ): ProjectFieldDefinition {
   if (!projectId) return field;
   if (field.scope === "project") return effectiveProjectField(state, projectId, field);
-  if (field.scope !== "monthly") return field;
-  const config = state.projectMonthlyFieldConfigs.find(
-    (item) => item.projectId === projectId && item.fieldId === field.id,
-  );
-  return config
-    ? {
-        ...field,
-        label: config.displayLabel || field.label,
-        suffix: config.displaySuffix || field.suffix,
-      }
-    : field;
+  if (field.scope === "monthly") return effectiveMonthlyField(state, projectId, field);
+  return field;
 }
 
 function notesForProjectField(
@@ -114,26 +115,99 @@ function traceValue(
   showProject: boolean = false,
 ): FormulaHoverValue | null {
   const projectId = entry.projectId ?? fallbackProjectId;
-  const baseField = projectId
-    ? fieldDefinitionForProject(state, projectId, entry.fieldId)
-    : state.fieldDefinitions.find((field) => field.id === entry.fieldId);
+  const summaryMetric = state.monthlySummaryMetrics.find((metric) => metric.id === entry.fieldId);
+  const baseField =
+    (projectId
+      ? fieldDefinitionForProject(state, projectId, entry.fieldId)
+      : state.fieldDefinitions.find((field) => field.id === entry.fieldId)) ??
+    (summaryMetric ? summaryMetricAsField(summaryMetric) : undefined);
   if (!baseField) return null;
   const field = fieldForProject(state, baseField, projectId);
   const project = state.projects.find((item) => item.id === projectId);
   const column = state.monthlyColumns.find((item) => item.id === entry.columnId);
   const context = [
-    showProject ? project?.code : undefined,
+    showProject ? project?.name : undefined,
     column?.label,
-    entry.month ? `T${entry.month}` : undefined,
+    entry.month ? translateMonth(entry.month) : undefined,
   ]
     .filter(Boolean)
     .join(" · ");
   return {
-    key: `${projectId ?? "shared"}|${entry.fieldId}|${entry.columnId ?? "project"}|${entry.month ?? 0}`,
-    label: field.label,
+    key: `${projectId ?? "shared"}|${entry.fieldId}|${entry.label}|${entry.columnId ?? "project"}|${entry.month ?? 0}`,
+    label: summaryMetric ? entry.label || field.label : field.label,
     context: context || undefined,
     value: formulaValue(entry.value, field, notesForProjectField(state, field, projectId)),
   };
+}
+
+function dependencyFormula(
+  entry: TraceEntry,
+  state: KkvState,
+  engine: FormulaEngine,
+  fallbackProjectId?: string,
+): string | undefined {
+  const projectId = entry.projectId ?? fallbackProjectId;
+  if (!projectId) return undefined;
+  const field = fieldDefinitionForProject(state, projectId, entry.fieldId);
+  if (!field) return undefined;
+  const summaryMetric = state.monthlySummaryMetrics.find((metric) => metric.id === entry.fieldId);
+  // Nhãn khác nhãn field nghĩa là trace của một dòng/cột tổng hợp. Không được gán nhầm
+  // công thức field tháng cho node tổng hợp đó.
+  if (summaryMetric && entry.label && entry.label !== field.label) return undefined;
+  const month = entry.month ?? state.periods.at(-1)?.month ?? 12;
+  return engine.formulaExpression(
+    projectId,
+    entry.fieldId,
+    state.selectedYear,
+    month,
+    entry.columnId,
+  );
+}
+
+function buildDependencyTree(
+  trace: TraceEntry[],
+  state: KkvState,
+  fallbackProjectId?: string,
+  showProject: boolean = false,
+): FormulaHoverValue[] {
+  const roots: FormulaHoverValue[] = [];
+  const stack: Array<{ depth: number; node: FormulaHoverValue }> = [];
+  const engine = new FormulaEngine(state);
+
+  trace.forEach((entry) => {
+    const depth = Math.min(entry.referenceDepth ?? 0, MAX_DEPENDENCY_DEPTH);
+    const value = traceValue(entry, state, fallbackProjectId, showProject);
+    if (!value) return;
+    const node: FormulaHoverValue = {
+      ...value,
+      formula: dependencyFormula(entry, state, engine, fallbackProjectId),
+      children: [],
+    };
+
+    while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
+    const parent = stack.at(-1)?.node;
+    if (parent && depth > 0) parent.children?.push(node);
+    else roots.push(node);
+    stack.push({ depth, node });
+  });
+
+  const removeDuplicateSiblings = (items: FormulaHoverValue[]): FormulaHoverValue[] => {
+    const seen = new Map<string, FormulaHoverValue>();
+    items.forEach((item) => {
+      const children = removeDuplicateSiblings(item.children ?? []);
+      const normalized = { ...item, children };
+      const existing = seen.get(item.key);
+      if (!existing) {
+        seen.set(item.key, normalized);
+        return;
+      }
+      existing.children = removeDuplicateSiblings([...(existing.children ?? []), ...children]);
+      existing.formula ||= normalized.formula;
+    });
+    return [...seen.values()];
+  };
+
+  return removeDuplicateSiblings(roots);
 }
 
 export function buildFormulaHoverContent({
@@ -146,17 +220,9 @@ export function buildFormulaHoverContent({
   if (!formula) return undefined;
   if (!result || !resultField) return { formula };
 
-  const directTrace = result.trace.filter((entry) => entry.referenceDepth === 0);
+  const directTrace = result.trace.filter((entry) => (entry.referenceDepth ?? 0) === 0);
   const traceProjectIds = new Set(directTrace.map((entry) => entry.projectId).filter(Boolean));
-  const seen = new Set<string>();
-  const inputs = directTrace
-    .map((entry) => traceValue(entry, state, projectId, traceProjectIds.size > 1))
-    .filter((item): item is FormulaHoverValue => Boolean(item))
-    .filter((item) => {
-      if (seen.has(item.key)) return false;
-      seen.add(item.key);
-      return true;
-    });
+  const inputs = buildDependencyTree(result.trace, state, projectId, traceProjectIds.size > 1);
   const decoratedResultField = fieldForProject(state, resultField, projectId);
   const resultValue = result.value.kind === "scalar" ? result.value.value : null;
 
@@ -165,7 +231,7 @@ export function buildFormulaHoverContent({
     inputs,
     result:
       result.state === "Error"
-        ? "Lỗi công thức"
+        ? translateUi("Lỗi công thức")
         : formulaValue(
             resultValue,
             decoratedResultField,
@@ -175,7 +241,9 @@ export function buildFormulaHoverContent({
 }
 
 const FormulaHoverCard = forwardRef<FormulaHoverCardHandle>(function FormulaHoverCard(_, ref) {
+  const { tx } = useI18n();
   const [hovered, setHovered] = useState<HoveredFormula | null>(null);
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerDownRef = useRef(false);
@@ -220,7 +288,10 @@ const FormulaHoverCard = forwardRef<FormulaHoverCardHandle>(function FormulaHove
           openTimerRef.current = null;
           if (pointerDownRef.current) return;
           const resolved = typeof content === "function" ? content() : content;
-          if (resolved) setHovered({ anchor, content: resolved });
+          if (resolved) {
+            setExpandedKeys(new Set());
+            setHovered({ anchor, content: resolved });
+          }
         }, HOVER_DELAY_MS);
       },
       hide,
@@ -253,22 +324,125 @@ const FormulaHoverCard = forwardRef<FormulaHoverCardHandle>(function FormulaHove
     };
   }, [clearCloseTimer, clearOpenTimer, hide]);
 
+  const expandableKeys = (() => {
+    const keys: string[] = [];
+    const visit = (items: FormulaHoverValue[]) =>
+      items.forEach((item) => {
+        if (item.formula || item.children?.length) keys.push(item.key);
+        visit(item.children ?? []);
+      });
+    visit(hovered?.content.inputs ?? []);
+    return [...new Set(keys)];
+  })();
+
+  const renderDependency = (input: FormulaHoverValue, depth = 0) => {
+    const expandable = Boolean(input.formula || input.children?.length);
+    const expanded = expandedKeys.has(input.key);
+    return (
+      <Box key={`${depth}-${input.key}`} sx={{ minWidth: 0 }}>
+        <Stack
+          direction="row"
+          onClick={
+            expandable
+              ? () =>
+                  setExpandedKeys((current) => {
+                    const next = new Set(current);
+                    if (next.has(input.key)) next.delete(input.key);
+                    else next.add(input.key);
+                    return next;
+                  })
+              : undefined
+          }
+          sx={{
+            justifyContent: "space-between",
+            gap: 2,
+            alignItems: "center",
+            cursor: expandable ? "pointer" : "default",
+            borderRadius: 1,
+            py: 0.25,
+            pr: 0.25,
+            "&:hover": expandable ? { bgcolor: "action.hover" } : undefined,
+          }}
+        >
+          <Stack direction="row" sx={{ minWidth: 0, alignItems: "center", gap: 0.25 }}>
+            <Box sx={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center" }}>
+              {expandable &&
+                (expanded ? (
+                  <ExpandMoreRounded fontSize="small" color="action" />
+                ) : (
+                  <ChevronRightRounded fontSize="small" color="action" />
+                ))}
+            </Box>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="body2">{input.label}</Typography>
+              {input.context && (
+                <Typography variant="caption" color="text.secondary">
+                  {input.context}
+                </Typography>
+              )}
+            </Box>
+          </Stack>
+          <Typography variant="body2" sx={{ fontWeight: 700, whiteSpace: "nowrap" }}>
+            {input.value}
+          </Typography>
+        </Stack>
+        {expanded && (
+          <Box
+            sx={{
+              ml: 1.35,
+              pl: 1.35,
+              mt: 0.35,
+              borderLeft: 2,
+              borderColor: "divider",
+            }}
+          >
+            {input.formula && (
+              <Box sx={{ mb: input.children?.length ? 0.65 : 0.25 }}>
+                <Typography variant="caption" color="text.secondary">
+                  {tx("Công thức")}
+                </Typography>
+                <Typography variant="body2" sx={{ lineHeight: 1.5 }}>
+                  {input.formula}
+                </Typography>
+              </Box>
+            )}
+            <Stack spacing={0.35}>
+              {input.children?.map((child) => renderDependency(child, depth + 1))}
+            </Stack>
+          </Box>
+        )}
+      </Box>
+    );
+  };
+
   return (
     <Popper
       open={Boolean(hovered)}
       anchorEl={hovered?.anchor}
       placement="top"
-      modifiers={[{ name: "offset", options: { offset: [0, 8] } }]}
-      sx={{ zIndex: 1500, pointerEvents: "none" }}
+      popperOptions={{ strategy: "fixed" }}
+      modifiers={[
+        { name: "offset", options: { offset: [0, 8] } },
+        { name: "flip", options: { rootBoundary: "viewport", padding: 12 } },
+        {
+          name: "preventOverflow",
+          options: { rootBoundary: "viewport", altAxis: true, tether: false, padding: 12 },
+        },
+      ]}
+      sx={{
+        zIndex: (theme) => theme.zIndex.tooltip,
+        pointerEvents: "none",
+        "&[data-popper-reference-hidden]": { visibility: "hidden" },
+      }}
     >
       <Paper
         elevation={8}
         onMouseEnter={clearCloseTimer}
         onMouseLeave={scheduleHide}
         sx={{
-          width: 500,
+          width: 560,
           maxWidth: "calc(100vw - 24px)",
-          maxHeight: 420,
+          maxHeight: "min(520px, calc(50dvh - 24px))",
           overflow: "auto",
           pointerEvents: "auto",
           px: 1.5,
@@ -278,7 +452,7 @@ const FormulaHoverCard = forwardRef<FormulaHoverCardHandle>(function FormulaHove
         }}
       >
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 0.35 }}>
-          CÔNG THỨC
+          {tx("CÔNG THỨC")}
         </Typography>
         <Typography variant="body2" sx={{ lineHeight: 1.55 }}>
           {hovered?.content.formula}
@@ -286,45 +460,52 @@ const FormulaHoverCard = forwardRef<FormulaHoverCardHandle>(function FormulaHove
 
         {Boolean(hovered?.content.inputs?.length) && (
           <Box sx={{ mt: 1.25 }}>
-            <Typography variant="caption" color="text.secondary">
-              DỮ LIỆU THAM GIA
-            </Typography>
-            <Stack spacing={0.65} sx={{ mt: 0.5 }}>
-              {hovered?.content.inputs?.map((input) => (
-                <Stack
-                  key={input.key}
-                  direction="row"
-                  sx={{ justifyContent: "space-between", gap: 2, alignItems: "baseline" }}
+            <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
+              <Typography variant="caption" color="text.secondary">
+                {tx("DỮ LIỆU THAM GIA")}
+              </Typography>
+              {expandableKeys.length > 0 && (
+                <Button
+                  size="small"
+                  onClick={() =>
+                    setExpandedKeys((current) =>
+                      current.size === expandableKeys.length ? new Set() : new Set(expandableKeys),
+                    )
+                  }
+                  sx={{ minWidth: 0, px: 0.75 }}
                 >
-                  <Box sx={{ minWidth: 0 }}>
-                    <Typography variant="body2">{input.label}</Typography>
-                    {input.context && (
-                      <Typography variant="caption" color="text.secondary">
-                        {input.context}
-                      </Typography>
-                    )}
-                  </Box>
-                  <Typography variant="body2" sx={{ fontWeight: 700, whiteSpace: "nowrap" }}>
-                    {input.value}
-                  </Typography>
-                </Stack>
-              ))}
+                  {tx(expandedKeys.size === expandableKeys.length ? "Thu gọn" : "Mở tất cả")}
+                </Button>
+              )}
+            </Stack>
+            <Stack spacing={0.65} sx={{ mt: 0.5 }}>
+              {hovered?.content.inputs?.map((input) => renderDependency(input))}
             </Stack>
           </Box>
         )}
 
         {hovered?.content.result !== undefined && (
-          <>
-            <Divider sx={{ my: 1 }} />
+          <Box
+            sx={{
+              position: "sticky",
+              bottom: -10,
+              bgcolor: "background.paper",
+              pt: 0.75,
+              pb: 0.5,
+              mt: 1,
+              borderTop: 1,
+              borderColor: "divider",
+            }}
+          >
             <Stack direction="row" sx={{ justifyContent: "space-between", gap: 2 }}>
               <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                Kết quả
+                {tx("Kết quả")}
               </Typography>
               <Typography variant="body2" sx={{ fontWeight: 800 }}>
                 {hovered.content.result}
               </Typography>
             </Stack>
-          </>
+          </Box>
         )}
       </Paper>
     </Popper>
@@ -355,5 +536,6 @@ export function useFormulaHoverCard() {
   return {
     formulaHoverProps,
     formulaHoverCard: <FormulaHoverCard ref={cardRef} />,
+    suppressFormulaHover: () => cardRef.current?.suppressUntilPointerUp(),
   };
 }

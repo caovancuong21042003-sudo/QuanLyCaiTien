@@ -118,6 +118,7 @@ build/
 .vite/
 .cache/
 .tmp/
+backend/backend/App_Data/project-documents/
 coverage/
 
 # tooling caches

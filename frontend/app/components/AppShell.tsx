@@ -18,6 +18,8 @@ import {
   MenuItem,
   Stack,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Toolbar,
   Tooltip,
   Typography,
@@ -32,14 +34,22 @@ import InsightsRounded from "@mui/icons-material/InsightsRounded";
 import RestartAltRounded from "@mui/icons-material/RestartAltRounded";
 import DescriptionRounded from "@mui/icons-material/DescriptionRounded";
 import AddRounded from "@mui/icons-material/AddRounded";
+import TranslateRounded from "@mui/icons-material/TranslateRounded";
 import { useTheme } from "@mui/material/styles";
-import { useKkv } from "../context/kkv-context";
+import { useKkv, useWorkspaceUI, WorkspaceBoundary } from "../context/kkv-context";
+import { useToast } from "../context/toast-context";
+import { useI18n } from "../i18n/i18n-context";
+import type { AppLanguage } from "../i18n/messages";
 import { projectsForYear } from "../domain/metadata";
 import { Outlet, useLocation, useNavigate } from "react-router";
 const drawerWidth = 248;
 
 export function AppShell() {
-  const { state, updateState, reset } = useKkv();
+  const { state, updateState, reloadProjects } = useKkv();
+  const { language, setLanguage, t } = useI18n();
+  const ui = useWorkspaceUI();
+  const years = [...new Set([...state.availableYears, ...ui.years])].sort((a, b) => a - b);
+  const { showToast } = useToast();
   const theme = useTheme();
   const desktop = useMediaQuery(theme.breakpoints.up("lg"));
   const location = useLocation();
@@ -47,36 +57,42 @@ export function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [yearDialogOpen, setYearDialogOpen] = useState(false);
   const [yearDraft, setYearDraft] = useState(state.selectedYear + 1);
+  const [yearError, setYearError] = useState("");
   const activeProjects = projectsForYear(state);
+  const navigateAfterYearChange = () => {
+    if (location.pathname.startsWith("/projects/")) {
+      navigate("/projects");
+    }
+  };
   const selectYear = (year: number) => {
     updateState((current) => ({ ...current, selectedYear: year }));
-    navigate(
-      location.pathname.startsWith("/project-management") ? "/project-management" : "/projects",
-    );
+    navigateAfterYearChange();
   };
   const addYear = () => {
-    if (!Number.isInteger(yearDraft) || yearDraft < 2000 || yearDraft > 2200) return;
+    if (!Number.isInteger(yearDraft) || yearDraft < 1900 || yearDraft > 9999) {
+      setYearError(t("app.addYearError"));
+      return;
+    }
+    setYearError("");
     updateState((current) => ({
       ...current,
       selectedYear: yearDraft,
       availableYears: [...new Set([...current.availableYears, yearDraft])].sort((a, b) => a - b),
     }));
-    navigate(
-      location.pathname.startsWith("/project-management") ? "/project-management" : "/projects",
-    );
+    navigateAfterYearChange();
     setYearDialogOpen(false);
   };
   const navigation = [
     {
       id: "table",
-      label: "Bảng tổng hợp",
+      label: t("nav.table"),
       icon: <TableChartRounded />,
       path: "/projects",
       selected: location.pathname === "/projects",
     },
     {
       id: "detail",
-      label: "Quản lý dự án",
+      label: t("nav.projects"),
       icon: <DescriptionRounded />,
       path: "/project-management",
       selected:
@@ -85,33 +101,56 @@ export function AppShell() {
     },
     {
       id: "structure",
-      label: "Cấu hình cấu trúc",
+      label: t("nav.structure"),
       icon: <TuneRounded />,
       path: "/structure",
       selected: location.pathname === "/structure",
     },
     {
       id: "summary",
-      label: "Cấu hình tổng hợp",
+      label: t("nav.summary"),
       icon: <SummarizeRounded />,
       path: "/summaries",
       selected: location.pathname === "/summaries",
     },
     {
       id: "formula",
-      label: "Trình tạo công thức",
+      label: t("nav.formula"),
       icon: <FunctionsRounded />,
       path: "/formulas",
       selected: location.pathname === "/formulas",
     },
     {
       id: "charts",
-      label: "Biểu đồ",
+      label: t("nav.charts"),
       icon: <InsightsRounded />,
       path: "/charts",
       selected: location.pathname === "/charts",
     },
   ];
+  const languageSwitcher = (
+    <ToggleButtonGroup
+      size="small"
+      exclusive
+      value={language}
+      aria-label={t("app.languageLabel")}
+      onChange={(_, next: AppLanguage | null) => {
+        if (next) setLanguage(next);
+      }}
+      sx={{
+        "& .MuiToggleButton-root": {
+          px: 1.25,
+          py: 0.35,
+          fontSize: 12,
+          fontWeight: 700,
+          textTransform: "none",
+        },
+      }}
+    >
+      <ToggleButton value="vi">VI</ToggleButton>
+      <ToggleButton value="ja">日本語</ToggleButton>
+    </ToggleButtonGroup>
+  );
   const drawer = (
     <Stack sx={{ height: "100%" }}>
       <Toolbar sx={{ gap: 1.25, px: 2.25 }}>
@@ -122,46 +161,60 @@ export function AppShell() {
           K
         </Avatar>
         <Box>
-          <Typography sx={{ fontWeight: 800 }}>Quản lý KKV</Typography>
+          <Typography sx={{ fontWeight: 800 }}>{t("app.brandTitle")}</Typography>
           <Typography variant="caption" color="text.secondary">
-            Kế hoạch & kết quả cải tiến
+            {t("app.brandSubtitle")}
           </Typography>
         </Box>
       </Toolbar>
       <Divider />
       <Box sx={{ px: 1.5, py: 1.5 }}>
         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-          Nhà máy KKV
+          {t("app.factoryName")}
         </Typography>
         <Typography variant="caption" color="text.secondary">
-          {activeProjects.length} dự án trong năm đang chọn
+          {t("app.projectsInYear", { count: activeProjects.length })}
         </Typography>
         <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mt: 1.25 }}>
           <TextField
             select
             fullWidth
             size="small"
-            label="Năm dữ liệu"
+            label={t("app.yearLabel")}
             value={state.selectedYear}
             onChange={(event) => selectYear(Number(event.target.value))}
           >
-            {state.availableYears.map((year) => (
+            {years.map((year) => (
               <MenuItem key={year} value={year}>
                 {year}
               </MenuItem>
             ))}
           </TextField>
-          <Tooltip title="Thêm năm dữ liệu">
+          <Tooltip title={t("app.addYearTooltip")}>
             <IconButton
-              aria-label="Thêm năm dữ liệu"
+              aria-label={t("app.addYearTooltip")}
               onClick={() => {
-                setYearDraft(Math.max(...state.availableYears, state.selectedYear) + 1);
+                setYearDraft(Math.max(...years, state.selectedYear) + 1);
+                setYearError("");
                 setYearDialogOpen(true);
               }}
             >
               <AddRounded />
             </IconButton>
           </Tooltip>
+        </Stack>
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{ alignItems: "center", justifyContent: "space-between", mt: 1.25 }}
+        >
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", color: "text.secondary" }}>
+            <TranslateRounded sx={{ fontSize: 16 }} />
+            <Typography variant="caption" sx={{ fontWeight: 600 }}>
+              {t("app.languageLabel")}
+            </Typography>
+          </Stack>
+          {languageSwitcher}
         </Stack>
       </Box>
       <Divider />
@@ -190,20 +243,17 @@ export function AppShell() {
           fullWidth
           color="inherit"
           startIcon={<RestartAltRounded />}
-          onClick={() => {
-            void reset();
-            navigate("/projects");
+          onClick={async () => {
+            try {
+              await reloadProjects();
+              showToast(t("app.reloadSuccess"));
+            } catch (error) {
+              showToast((error as Error).message, { severity: "error" });
+            }
           }}
         >
-          Khôi phục dữ liệu mẫu
+          {t("app.reloadData")}
         </Button>
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          sx={{ display: "block", textAlign: "center", mt: 1 }}
-        >
-          Phiên bản dữ liệu {state.schemaVersion}
-        </Typography>
         <Divider sx={{ my: 1.5 }} />
         <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
           <Avatar sx={{ width: 32, height: 32, bgcolor: "secondary.main", fontSize: 13 }}>
@@ -211,10 +261,10 @@ export function AppShell() {
           </Avatar>
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="body2" sx={{ fontWeight: 600 }}>
-              Người dùng hiện tại
+              {t("app.currentUser")}
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              Dữ liệu cục bộ
+              {t("app.serverStorageNote")}
             </Typography>
           </Box>
         </Stack>
@@ -242,11 +292,12 @@ export function AppShell() {
             <MenuRounded />
           </IconButton>
           <Box sx={{ flexGrow: 1 }}>
-            <Typography variant="subtitle2">Nhà máy KKV</Typography>
+            <Typography variant="subtitle2">{t("app.factoryName")}</Typography>
             <Typography variant="caption" color="text.secondary">
-              Năm {state.selectedYear}
+              {t("app.yearPrefix", { year: state.selectedYear })}
             </Typography>
           </Box>
+          {languageSwitcher}
         </Toolbar>
       </AppBar>
       <Box component="nav" sx={{ width: { lg: drawerWidth }, flexShrink: { lg: 0 } }}>
@@ -255,16 +306,27 @@ export function AppShell() {
           open={desktop || drawerOpen}
           onClose={() => setDrawerOpen(false)}
           ModalProps={{ keepMounted: true }}
-          sx={{ "& .MuiDrawer-paper": { width: drawerWidth, boxSizing: "border-box" } }}
+          sx={(theme) => ({
+            // Sidebar nhường lớp toàn màn hình cho bảng. Drawer thao tác vẫn dùng lớp mặc định.
+            zIndex: theme.zIndex.drawer - 2,
+            "& .MuiDrawer-paper": {
+              width: drawerWidth,
+              boxSizing: "border-box",
+              zIndex: theme.zIndex.drawer - 2,
+            },
+          })}
         >
           {drawer}
         </Drawer>
       </Box>
       <Box
         component="main"
-        sx={{ flexGrow: 1, minWidth: 0, p: { xs: 1.5, sm: 2.5, lg: 3 }, pt: { xs: 10, lg: 3 } }}
+        sx={{ flexGrow: 1, minWidth: 0, p: { xs: 1.5, sm: 2.5, lg: 3 } }}
       >
-        <Outlet />
+        <Toolbar sx={{ display: { xs: "block", lg: "none" } }} />
+        <WorkspaceBoundary>
+          <Outlet />
+        </WorkspaceBoundary>
       </Box>
       <Dialog
         open={yearDialogOpen}
@@ -272,27 +334,31 @@ export function AppShell() {
         fullWidth
         maxWidth="xs"
       >
-        <DialogTitle>Thêm năm dữ liệu</DialogTitle>
+        <DialogTitle>{t("app.addYearTitle")}</DialogTitle>
         <DialogContent>
           <TextField
             autoFocus
             fullWidth
             type="number"
-            label="Năm"
+            label={t("app.addYearField")}
             value={yearDraft}
-            slotProps={{ htmlInput: { min: 2000, max: 2200 } }}
-            onChange={(event) => setYearDraft(Number(event.target.value))}
+            error={Boolean(yearError)}
+            helperText={yearError || undefined}
+            slotProps={{ htmlInput: { min: 1900, max: 9999 } }}
+            onChange={(event) => {
+              setYearDraft(Number(event.target.value));
+              if (yearError) setYearError("");
+            }}
             sx={{ mt: 1 }}
           />
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-            Năm mới có lịch, dự án và dữ liệu tháng độc lập; hệ thống không sao chép dữ liệu từ năm
-            cũ.
+            {t("app.addYearHelp")}
           </Typography>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setYearDialogOpen(false)}>Hủy</Button>
+          <Button onClick={() => setYearDialogOpen(false)}>{t("common.cancel")}</Button>
           <Button variant="contained" onClick={addYear}>
-            Tạo năm
+            {t("app.createYear")}
           </Button>
         </DialogActions>
       </Dialog>

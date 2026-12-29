@@ -1,3 +1,4 @@
+import { projectOptionLabel } from "../../domain/project-information";
 import { useMemo, useState } from "react";
 import {
   Alert,
@@ -35,16 +36,8 @@ import type {
   ProjectTemplateFieldItem,
   SemanticType,
 } from "../../domain/types";
-import {
-  effectiveProjectSummaryColumn,
-  effectiveMonthlySummaryMetricId,
-  monthlyFieldColumns,
-  monthlyFieldsForProject,
-  monthlyLayoutForProject,
-  projectFieldsForProject,
-  projectsForYear,
-} from "../../domain/metadata";
-import { PROJECT_FIELD_BLUEPRINTS } from "../../domain/project-field-blueprints";
+import { projectsForYear } from "../../domain/metadata";
+import { templateFromProject } from "../../domain/template-from-project";
 import { createClientId } from "../../utils/id";
 import { createTechnicalCode } from "../../utils/technical-code";
 import {
@@ -53,6 +46,9 @@ import {
   semanticTypes,
 } from "../../domain/field-behavior";
 import { inputModeLabel, semanticTypeLabel } from "../../domain/field-labels";
+import { useKkv } from "../../context/kkv-context";
+import { translateUi } from "../../i18n/ui-translate";
+import { useI18n } from "../../i18n/i18n-context";
 
 type UpdateKkvState = (updater: (state: KkvState) => KkvState) => void;
 
@@ -62,15 +58,25 @@ interface ConfigTemplatesTabProps {
 }
 
 export function ConfigTemplatesTab({ state, updateState }: ConfigTemplatesTabProps) {
+  useI18n();
+  const { createTemplateFromProject, getProjectState, saveChanges } = useKkv();
+  const [conversionSource, setConversionSource] = useState<{
+    snapshot: KkvState;
+    projectId: string;
+    name: string;
+  } | null>(null);
+  const [savingTemplate, setSavingTemplate] = useState(false);
   const [draft, setDraft] = useState<ProjectFieldTemplate | null>(null);
   const [draftDefinitions, setDraftDefinitions] = useState<ProjectFieldDefinition[]>([]);
   const [deleteTemplate, setDeleteTemplate] = useState<ProjectFieldTemplate | null>(null);
+  const [deletingTemplate, setDeletingTemplate] = useState(false);
   const [sourceProjectId, setSourceProjectId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const projects = projectsForYear(state);
   const sourceProject = projects.find((project) => project.id === sourceProjectId) ?? null;
 
   const openBlankTemplate = () => {
+    setConversionSource(null);
     setError(null);
     setDraft({
       id: "",
@@ -84,55 +90,51 @@ export function ConfigTemplatesTab({ state, updateState }: ConfigTemplatesTabPro
     setDraftDefinitions([]);
   };
 
-  const openFromProject = () => {
+  const openFromProject = async () => {
     if (!sourceProject) return;
-    const fields = monthlyFieldsForProject(state, sourceProject.id).map<ProjectFieldTemplateItem>(
-      (field) => ({
-        fieldId: field.id,
-        displayLabel: field.label,
-        displaySuffix: field.suffix,
-        allowedColumnIds: monthlyFieldColumns(state, sourceProject.id, field.id).map(
-          (column) => column.id,
-        ),
-        summaryMetricId: effectiveMonthlySummaryMetricId(state, sourceProject.id, field.id),
-      }),
-    );
-    const configuredProjectFields = projectFieldsForProject(
-      state,
-      sourceProject.id,
-    ).map<ProjectTemplateFieldItem>((field) => ({
-      fieldId: field.id,
-      sortOrder: field.sortOrder,
-      displayLabel: field.label,
-      displaySuffix: field.suffix,
-      summaryProjectColumnId: effectiveProjectSummaryColumn(state, sourceProject.id, field.id),
-      visible: true,
-    }));
-
-    setError(null);
-    setDraft({
-      id: "",
-      label: `Mẫu từ ${sourceProject.code}`,
-      description: `Tạo từ cấu hình của dự án ${sourceProject.name}.`,
-      projectFields: configuredProjectFields,
-      fields,
-      monthlyLayout: structuredClone(monthlyLayoutForProject(state, sourceProject.id)),
-      formulas: structuredClone(
-        state.projectFieldTemplates.find((template) => template.id === sourceProject.templateId)
-          ?.formulas ?? [],
-      ),
-    });
-    setDraftDefinitions(
-      fields.flatMap((item) => {
-        const definition = state.fieldDefinitions.find((field) => field.id === item.fieldId);
-        return definition ? [structuredClone(definition)] : [];
-      }),
-    );
+    try {
+      setSavingTemplate(true);
+      const snapshot = await getProjectState(sourceProject.id);
+      const copy = templateFromProject(snapshot, sourceProject);
+      setConversionSource({
+        snapshot,
+        projectId: sourceProject.id,
+        name: sourceProject.name,
+      });
+      setError(null);
+      setDraft(copy.template);
+      setDraftDefinitions(copy.definitions);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setSavingTemplate(false);
+    }
   };
 
-  const saveTemplate = () => {
+  const saveTemplate = async () => {
+    if (savingTemplate) return;
     if (!draft?.label.trim()) {
-      setError("Tên mẫu không được để trống.");
+      setError(translateUi("Tên mẫu không được để trống."));
+      return;
+    }
+    if (conversionSource) {
+      setSavingTemplate(true);
+      setError(null);
+      try {
+        await createTemplateFromProject(
+          conversionSource.snapshot,
+          conversionSource.projectId,
+          draft.label.trim(),
+          draft.description.trim(),
+        );
+        setDraft(null);
+        setDraftDefinitions([]);
+        setConversionSource(null);
+      } catch (error) {
+        setError((error as Error).message);
+      } finally {
+        setSavingTemplate(false);
+      }
       return;
     }
 
@@ -173,8 +175,9 @@ export function ConfigTemplatesTab({ state, updateState }: ConfigTemplatesTabPro
   };
 
   const duplicateTemplate = (template: ProjectFieldTemplate) => {
+    setConversionSource(null);
     const copy = structuredClone(template);
-    setDraft({ ...copy, id: "", label: `${copy.label} - bản sao` });
+    setDraft({ ...copy, id: "", label: translateUi(`${copy.label} - bản sao`) });
     setDraftDefinitions(
       copy.fields.flatMap((item) => {
         const definition = state.fieldDefinitions.find((field) => field.id === item.fieldId);
@@ -184,57 +187,80 @@ export function ConfigTemplatesTab({ state, updateState }: ConfigTemplatesTabPro
     setError(null);
   };
 
-  const confirmDelete = () => {
-    if (!deleteTemplate) return;
+  const confirmDelete = async () => {
+    if (!deleteTemplate || deletingTemplate) return;
+    const templateIndex = state.projectFieldTemplates.findIndex(
+      (template) => template.id === deleteTemplate.id,
+    );
     const usingCount = state.projects.filter(
       (project) => project.templateId === deleteTemplate.id,
     ).length;
     if (usingCount) {
-      setError(`Không thể xóa: có ${usingCount} dự án đang kế thừa công thức của mẫu này.`);
+      setError(translateUi(`Không thể xóa: có ${usingCount} dự án đang dùng mẫu này.`));
       setDeleteTemplate(null);
       return;
     }
-    updateState((current) => ({
-      ...current,
-      projectFieldTemplates: current.projectFieldTemplates.filter(
-        (template) => template.id !== deleteTemplate.id,
-      ),
-    }));
-    setDeleteTemplate(null);
+    setDeletingTemplate(true);
+    setError(null);
+    let staged = false;
+    try {
+      updateState((current) => ({
+        ...current,
+        projectFieldTemplates: current.projectFieldTemplates.filter(
+          (template) => template.id !== deleteTemplate.id,
+        ),
+      }));
+      staged = true;
+      await saveChanges();
+    } catch (error) {
+      if (staged) {
+        updateState((current) => {
+          if (current.projectFieldTemplates.some((template) => template.id === deleteTemplate.id))
+            return current;
+          const templates = [...current.projectFieldTemplates];
+          templates.splice(templateIndex, 0, deleteTemplate);
+          return { ...current, projectFieldTemplates: templates };
+        });
+      }
+      setError((error as Error).message);
+    } finally {
+      setDeletingTemplate(false);
+      setDeleteTemplate(null);
+    }
   };
 
   return (
     <Stack spacing={2}>
       <Box>
-        <Typography variant="h5">Mẫu cấu hình dự án</Typography>
-        <Typography variant="body2" color="text.secondary">
-          Mẫu lưu bố cục và công thức dùng chung. Dự án có thể chỉnh bố cục riêng; công thức mẫu chỉ
-          áp dụng khi dự án chưa có công thức riêng.
-        </Typography>
+        <Typography variant="h5">{translateUi("Mẫu cấu hình dự án")}</Typography>
+        <Typography variant="body2" color="text.secondary">{translateUi("Mẫu lưu bố cục và công thức dùng chung. Dự án có thể chỉnh bố cục riêng; công thức mẫu chỉ áp dụng khi dự án chưa có công thức riêng.")}</Typography>
       </Box>
+      {error && !draft && (
+        <Alert severity="warning" onClose={() => setError(null)}>
+          {error}
+        </Alert>
+      )}
 
       <Stack direction={{ xs: "column", md: "row" }} sx={{ gap: 1, alignItems: { md: "center" } }}>
-        <Button variant="contained" startIcon={<AddRounded />} onClick={openBlankTemplate}>
-          Thêm mẫu
-        </Button>
+        <Button variant="contained" startIcon={<AddRounded />} onClick={openBlankTemplate}>{translateUi("Thêm mẫu")}</Button>
         <Autocomplete
           options={projects}
           value={sourceProject}
-          getOptionLabel={(project) => `${project.code} · ${project.name}`}
+          getOptionLabel={projectOptionLabel}
           isOptionEqualToValue={(option, value) => option.id === value.id}
           onChange={(_, project) => setSourceProjectId(project?.id ?? "")}
-          renderInput={(params) => <TextField {...params} label="Lấy cấu hình từ dự án" />}
+          renderInput={(params) => <TextField {...params} label={translateUi("Lấy cấu hình từ dự án")} />}
           sx={{ minWidth: { md: 360 } }}
         />
-        <Button variant="outlined" disabled={!sourceProject} onClick={openFromProject}>
-          Tạo mẫu từ dự án
-        </Button>
+        <Button
+          variant="outlined"
+          disabled={!sourceProject || savingTemplate}
+          onClick={openFromProject}
+        >{translateUi("Tạo mẫu từ dự án")}</Button>
       </Stack>
 
       {!state.projectFieldTemplates.length && (
-        <Alert severity="info">
-          Chưa có mẫu. Hãy tạo mẫu mới hoặc lấy từ một dự án đã cấu hình.
-        </Alert>
+        <Alert severity="info">{translateUi("Chưa có mẫu. Hãy tạo mẫu mới hoặc lấy từ một dự án đã cấu hình.")}</Alert>
       )}
 
       <Box
@@ -250,6 +276,7 @@ export function ConfigTemplatesTab({ state, updateState }: ConfigTemplatesTabPro
             template={template}
             state={state}
             onEdit={() => {
+              setConversionSource(null);
               setError(null);
               setDraft(structuredClone(template));
               setDraftDefinitions(
@@ -272,28 +299,38 @@ export function ConfigTemplatesTab({ state, updateState }: ConfigTemplatesTabPro
         draft={draft}
         definitions={draftDefinitions}
         error={error}
+        conversionSource={conversionSource?.name}
+        saving={savingTemplate}
         onChange={setDraft}
         onDefinitionsChange={setDraftDefinitions}
         onClose={() => {
+          if (savingTemplate) return;
           setDraft(null);
+          setConversionSource(null);
           setDraftDefinitions([]);
           setError(null);
         }}
         onSave={saveTemplate}
       />
 
-      <Dialog open={Boolean(deleteTemplate)} onClose={() => setDeleteTemplate(null)} maxWidth="xs">
-        <DialogTitle>Xóa mẫu?</DialogTitle>
+      <Dialog
+        open={Boolean(deleteTemplate)}
+        onClose={deletingTemplate ? undefined : () => setDeleteTemplate(null)}
+        maxWidth="xs"
+      >
+        <DialogTitle>{translateUi("Xóa mẫu?")}</DialogTitle>
         <DialogContent>
-          <Typography>
-            Mẫu “{deleteTemplate?.label}” sẽ bị xóa. Chỉ có thể xóa khi không còn dự án nào đang kế
-            thừa mẫu.
-          </Typography>
+          <Typography>{translateUi("Mẫu “")}{deleteTemplate?.label}{translateUi("” sẽ bị xóa. Các dự án đang hoạt động phải ngừng dùng mẫu trước khi xóa.")}</Typography>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDeleteTemplate(null)}>Hủy</Button>
-          <Button color="error" variant="contained" onClick={confirmDelete}>
-            Xóa mẫu
+          <Button onClick={() => setDeleteTemplate(null)} disabled={deletingTemplate}>{translateUi("Hủy")}</Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={confirmDelete}
+            disabled={deletingTemplate}
+          >
+            {deletingTemplate ? translateUi("Đang xóa…") : translateUi("Xóa mẫu")}
           </Button>
         </DialogActions>
       </Dialog>
@@ -314,10 +351,27 @@ function TemplateCard({
   onDuplicate: () => void;
   onDelete: () => void;
 }) {
-  const labels = template.fields.map((item) => {
-    const definition = state.fieldDefinitions.find((field) => field.id === item.fieldId);
-    return item.displayLabel || definition?.label || item.fieldId;
-  });
+  useI18n();
+  const rowOrderById = new Map(
+    [...(template.monthlyLayout?.rows ?? [])]
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((row, index) => [row.id, index]),
+  );
+  const placementByField = new Map(
+    (template.monthlyLayout?.placements ?? []).map((item) => [item.fieldId, item]),
+  );
+  const labels = [...template.fields]
+    .sort((first, second) => {
+      const p1 = placementByField.get(first.fieldId);
+      const p2 = placementByField.get(second.fieldId);
+      const r1 = p1 ? (rowOrderById.get(p1.rowId) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+      const r2 = p2 ? (rowOrderById.get(p2.rowId) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+      return r1 - r2 || (p1?.sortOrder ?? 0) - (p2?.sortOrder ?? 0);
+    })
+    .map((item) => {
+      const definition = state.fieldDefinitions.find((field) => field.id === item.fieldId);
+      return item.displayLabel || definition?.label || item.fieldId;
+    });
   const projectCount = state.projects.filter(
     (project) => project.templateId === template.id,
   ).length;
@@ -329,19 +383,16 @@ function TemplateCard({
           <Box>
             <Typography variant="h6">{template.label}</Typography>
             <Typography variant="body2" color="text.secondary">
-              {template.description || "Không có mô tả"}
+              {template.description || translateUi("Không có mô tả")}
             </Typography>
           </Box>
           <Chip
             size="small"
-            label={`${projectCount} dự án · ${template.formulas?.length ?? 0} công thức`}
+            label={translateUi(`${projectCount} dự án (${state.selectedYear}) · ${template.formulas?.length ?? 0} công thức`)}
           />
         </Stack>
         <Typography variant="body2" sx={{ mt: 1.5 }}>
-          {labels.length ? labels.join(" · ") : "Bảng trống để tự cấu hình"}
-        </Typography>
-        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
-          Công thức dùng chung được chỉnh tại tab “Công thức theo mẫu”.
+          {labels.length ? labels.join(" · ") : translateUi("Bảng trống để tự cấu hình")}
         </Typography>
       </CardContent>
       <CardActions sx={{ justifyContent: "flex-end" }}>
@@ -349,20 +400,18 @@ function TemplateCard({
           size="small"
           component={Link}
           to={`/formulas?mode=template&templateId=${encodeURIComponent(template.id)}`}
-        >
-          Cấu hình công thức
-        </Button>
-        <Tooltip title="Nhân bản">
+        >{translateUi("Cấu hình công thức")}</Button>
+        <Tooltip title={translateUi("Nhân bản")}>
           <IconButton onClick={onDuplicate}>
             <ContentCopyRounded fontSize="small" />
           </IconButton>
         </Tooltip>
-        <Tooltip title="Sửa mẫu">
+        <Tooltip title={translateUi("Sửa mẫu")}>
           <IconButton onClick={onEdit}>
             <EditOutlined fontSize="small" />
           </IconButton>
         </Tooltip>
-        <Tooltip title="Xóa mẫu">
+        <Tooltip title={translateUi("Xóa mẫu")}>
           <IconButton color="error" onClick={onDelete}>
             <DeleteOutlineRounded fontSize="small" />
           </IconButton>
@@ -381,6 +430,8 @@ function TemplateDialog({
   onDefinitionsChange,
   onClose,
   onSave,
+  conversionSource,
+  saving = false,
 }: {
   state: KkvState;
   draft: ProjectFieldTemplate | null;
@@ -390,7 +441,10 @@ function TemplateDialog({
   onDefinitionsChange: (definitions: ProjectFieldDefinition[]) => void;
   onClose: () => void;
   onSave: () => void;
+  conversionSource?: string;
+  saving?: boolean;
 }) {
+  useI18n();
   const [definitionDraft, setDefinitionDraft] = useState<ProjectFieldDefinition | null>(null);
   const [definitionError, setDefinitionError] = useState("");
   const fields = useMemo(
@@ -401,7 +455,17 @@ function TemplateDialog({
       }) ?? [],
     [definitions, draft?.fields],
   );
-  const informationFields = PROJECT_FIELD_BLUEPRINTS;
+  const informationFields = [
+    ...new Map(
+      [...state.fieldDefinitions, ...definitions]
+        .filter(
+          (field) => field.scope === "project" && field.ownerType === "library" && !field.deletedAt,
+        )
+        .map((field) => [field.id, field]),
+    ).values(),
+  ].filter(
+    (field) => !conversionSource || draft?.projectFields?.some((item) => item.fieldId === field.id),
+  );
   const summaryColumns = useMemo(
     () =>
       [...state.summaryProjectColumns].sort((first, second) => first.sortOrder - second.sortOrder),
@@ -420,12 +484,6 @@ function TemplateDialog({
       ...draft,
       projectFields: (draft.projectFields ?? []).map((item) => {
         if (item.fieldId === field.id) return nextItem;
-        if (
-          nextItem.summaryProjectColumnId &&
-          item.summaryProjectColumnId === nextItem.summaryProjectColumnId
-        ) {
-          return { ...item, summaryProjectColumnId: undefined };
-        }
         return item;
       }),
     });
@@ -495,7 +553,7 @@ function TemplateDialog({
     if (!draft || !definitionDraft) return;
     const label = definitionDraft.label.trim();
     if (!label) {
-      setDefinitionError("Tên chỉ tiêu không được để trống.");
+      setDefinitionError(translateUi("Tên chỉ tiêu không được để trống."));
       return;
     }
     const existingCodes = [...state.fieldDefinitions, ...definitions]
@@ -570,7 +628,7 @@ function TemplateDialog({
       },
       formulas: (draft.formulas ?? []).filter((formula) => formula.fieldId !== fieldId),
       disabledFormulaKeys: (draft.disabledFormulaKeys ?? []).filter(
-        (key) => !key.startsWith(`${fieldId}::`),
+        (key) => !key.startsWith(`${fieldId}|`),
       ),
     });
     if (!state.fieldDefinitions.some((field) => field.id === fieldId)) {
@@ -612,7 +670,13 @@ function TemplateDialog({
 
   return (
     <Dialog open={Boolean(draft)} onClose={onClose} fullWidth maxWidth="lg">
-      <DialogTitle>{draft?.id ? "Sửa mẫu cấu hình" : "Thêm mẫu cấu hình"}</DialogTitle>
+      <DialogTitle>
+        {conversionSource
+          ? translateUi(`Tạo mẫu và chuyển dự án ${conversionSource}`)
+          : draft?.id
+            ? translateUi("Sửa mẫu cấu hình")
+            : translateUi("Thêm mẫu cấu hình")}
+      </DialogTitle>
       {draft && (
         <DialogContent dividers>
           <Stack spacing={2}>
@@ -620,280 +684,285 @@ function TemplateDialog({
             <Stack direction={{ xs: "column", md: "row" }} spacing={1.5}>
               <TextField
                 required
-                label="Tên mẫu"
+                label={translateUi("Tên mẫu")}
+                disabled={saving}
                 value={draft.label}
                 onChange={(event) => onChange({ ...draft, label: event.target.value })}
                 sx={{ flex: 1 }}
               />
               <TextField
-                label="Mô tả"
+                label={translateUi("Mô tả")}
+                disabled={saving}
                 value={draft.description}
                 onChange={(event) => onChange({ ...draft, description: event.target.value })}
                 sx={{ flex: 2 }}
               />
             </Stack>
 
-            <Box>
-              <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>
-                Thông tin dự án và cột chung
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                Tên riêng giúp người dùng hiểu đúng nghiệp vụ; cột chung quyết định vị trí trên bảng
-                tổng hợp.
-              </Typography>
-            </Box>
-            <Stack spacing={1}>
-              {informationFields.map((field) => {
-                const item = draft.projectFields?.find((entry) => entry.fieldId === field.id);
-                return (
-                  <Card key={field.id} variant="outlined">
-                    <CardContent sx={{ py: 1.5, "&:last-child": { pb: 1.5 } }}>
-                      <FormControlLabel
-                        control={
-                          <Checkbox
-                            checked={Boolean(item)}
-                            onChange={(_, checked) => toggleProjectField(field, checked)}
-                          />
-                        }
-                        label={field.label}
-                      />
-                      {item ? (
-                        <Box
-                          sx={{
-                            display: "grid",
-                            gridTemplateColumns: {
-                              xs: "1fr",
-                              md: "minmax(180px, 1fr) minmax(120px, .55fr) minmax(220px, 1fr)",
-                            },
-                            gap: 1,
-                            pl: { md: 4 },
-                          }}
-                        >
-                          <TextField
-                            size="small"
-                            label="Tên trong dự án"
-                            value={item.displayLabel ?? ""}
-                            onChange={(event) =>
-                              updateProjectField(field, (current) => ({
-                                ...current,
-                                displayLabel: event.target.value,
-                              }))
+            <Box
+              component="fieldset"
+              disabled={Boolean(conversionSource) || saving}
+              sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}
+            >
+              <Stack spacing={2}>
+                <Box>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>{translateUi("Thông tin dự án và cột chung")}</Typography>
+                  <Typography variant="body2" color="text.secondary">{translateUi("Tên riêng giúp người dùng hiểu đúng nghiệp vụ; cột chung quyết định vị trí trên bảng tổng hợp.")}</Typography>
+                </Box>
+                <Stack spacing={1}>
+                  {informationFields.map((field) => {
+                    const item = draft.projectFields?.find((entry) => entry.fieldId === field.id);
+                    return (
+                      <Card key={field.id} variant="outlined">
+                        <CardContent sx={{ py: 1.5, "&:last-child": { pb: 1.5 } }}>
+                          <FormControlLabel
+                            control={
+                              <Checkbox
+                                checked={Boolean(item)}
+                                onChange={(_, checked) => toggleProjectField(field, checked)}
+                              />
                             }
+                            label={field.label}
                           />
-                          <TextField
-                            size="small"
-                            label="Hậu tố"
-                            value={item.displaySuffix ?? ""}
-                            onChange={(event) =>
-                              updateProjectField(field, (current) => ({
-                                ...current,
-                                displaySuffix: event.target.value,
-                              }))
-                            }
-                          />
-                          <TextField
-                            select
-                            size="small"
-                            label="Vị trí trên bảng tổng hợp"
-                            value={item.summaryProjectColumnId ?? ""}
-                            onChange={(event) =>
-                              updateProjectField(field, (current) => ({
-                                ...current,
-                                summaryProjectColumnId: event.target.value || undefined,
-                              }))
-                            }
-                          >
-                            <MenuItem value="">Không đưa lên bảng tổng hợp</MenuItem>
-                            {summaryColumns.map((summaryColumn) => (
-                              <MenuItem
-                                key={summaryColumn.id}
-                                value={summaryColumn.id}
-                                disabled={!summaryColumn.enabled}
-                              >
-                                {summaryColumn.label}
-                                {!summaryColumn.enabled ? " (đang ẩn)" : ""}
-                              </MenuItem>
-                            ))}
-                          </TextField>
-                        </Box>
-                      ) : null}
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </Stack>
-
-            <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between" }}>
-              <Box>
-                <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>
-                  Chỉ tiêu theo tháng của mẫu
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Các dự án dùng mẫu sẽ kế thừa những chỉ tiêu, cột nhập và ánh xạ dưới đây.
-                </Typography>
-              </Box>
-              <Button variant="outlined" startIcon={<AddRounded />} onClick={openNewDefinition}>
-                Thêm chỉ tiêu
-              </Button>
-            </Stack>
-            {!fields.length && (
-              <Alert severity="info">
-                Mẫu chưa có chỉ tiêu theo tháng. Hãy thêm chỉ tiêu đầu tiên.
-              </Alert>
-            )}
-            <Stack spacing={1}>
-              {fields.map((field) => {
-                const item = draft.fields.find((entry) => entry.fieldId === field.id);
-                if (!item) return null;
-                return (
-                  <Card key={field.id} variant="outlined">
-                    <CardContent sx={{ py: 1.5, "&:last-child": { pb: 1.5 } }}>
-                      <Stack spacing={1.25}>
-                        <Stack
-                          direction="row"
-                          sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}
-                        >
-                          <Box>
-                            <Typography sx={{ fontWeight: 700 }}>
-                              {item.displayLabel || field.label}
-                            </Typography>
-                            <Typography variant="caption" color="text.secondary">
-                              {semanticTypeLabel(field.semanticType)} ·{" "}
-                              {inputModeLabel(field.inputMode)}
-                            </Typography>
-                          </Box>
-                          <Stack direction="row">
-                            <Tooltip
-                              title={
-                                definitionIsShared(field.id)
-                                  ? "Định nghĩa kỹ thuật này đang được mẫu khác dùng chung. Bạn vẫn có thể đổi tên và hậu tố riêng cho mẫu này."
-                                  : "Sửa kiểu dữ liệu và cách nhập"
-                              }
+                          {item ? (
+                            <Box
+                              sx={{
+                                display: "grid",
+                                gridTemplateColumns: {
+                                  xs: "1fr",
+                                  md: "minmax(180px, 1fr) minmax(120px, .55fr) minmax(220px, 1fr)",
+                                },
+                                gap: 1,
+                                pl: { md: 4 },
+                              }}
                             >
-                              <span>
-                                <IconButton
-                                  size="small"
-                                  disabled={definitionIsShared(field.id)}
-                                  onClick={() => {
-                                    setDefinitionError("");
-                                    setDefinitionDraft(structuredClone(field));
-                                  }}
-                                >
-                                  <EditOutlined fontSize="small" />
-                                </IconButton>
-                              </span>
-                            </Tooltip>
-                            <Tooltip title="Bỏ chỉ tiêu khỏi mẫu">
-                              <IconButton
+                              <TextField
                                 size="small"
-                                color="error"
-                                onClick={() => removeTemplateField(field.id)}
-                              >
-                                <DeleteOutlineRounded fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                          </Stack>
-                        </Stack>
-                        <Stack
-                          direction={{ xs: "column", md: "row" }}
-                          sx={{ gap: 1, alignItems: { md: "center" } }}
-                        >
-                          <TextField
-                            size="small"
-                            label="Tên hiển thị"
-                            value={item.displayLabel ?? ""}
-                            onChange={(event) =>
-                              updateField(field, (current) => ({
-                                ...current,
-                                displayLabel: event.target.value,
-                              }))
-                            }
-                          />
-                          <TextField
-                            size="small"
-                            label="Hậu tố"
-                            value={item.displaySuffix ?? ""}
-                            onChange={(event) =>
-                              updateField(field, (current) => ({
-                                ...current,
-                                displaySuffix: event.target.value,
-                              }))
-                            }
-                          />
-                          <TextField
-                            size="small"
-                            type="number"
-                            label="Dòng"
-                            value={templateFieldRowNumber(draft, field.id)}
-                            onChange={(event) =>
-                              moveFieldToRow(field.id, Number(event.target.value))
-                            }
-                            slotProps={{ htmlInput: { min: 1 } }}
-                            sx={{ minWidth: 100 }}
-                          />
-                          <TextField
-                            select
-                            size="small"
-                            label="Chỉ tiêu tổng hợp"
-                            value={item.summaryMetricId ?? ""}
-                            onChange={(event) =>
-                              updateField(field, (current) => ({
-                                ...current,
-                                summaryMetricId: event.target.value || null,
-                              }))
-                            }
-                            sx={{ minWidth: 210 }}
-                          >
-                            <MenuItem value="">Không tổng hợp</MenuItem>
-                            {[...state.monthlySummaryMetrics]
-                              .filter((metric) => metric.enabled)
-                              .sort((first, second) => first.sortOrder - second.sortOrder)
-                              .map((metric) => (
-                                <MenuItem
-                                  key={metric.id}
-                                  value={metric.id}
-                                  disabled={draft.fields.some(
-                                    (candidate) =>
-                                      candidate.fieldId !== field.id &&
-                                      candidate.summaryMetricId === metric.id,
-                                  )}
-                                >
-                                  {metric.label}
-                                </MenuItem>
-                              ))}
-                          </TextField>
-                          <Stack direction="row" sx={{ gap: 0.5, flexWrap: "wrap" }}>
-                            {state.monthlyColumns.map((column) => (
-                              <FormControlLabel
-                                key={column.id}
-                                label={column.label}
-                                control={
-                                  <Checkbox
-                                    size="small"
-                                    checked={item.allowedColumnIds.includes(column.id)}
-                                    onChange={(_, checked) =>
-                                      updateField(field, (current) => ({
-                                        ...current,
-                                        allowedColumnIds: checked
-                                          ? [...current.allowedColumnIds, column.id]
-                                          : current.allowedColumnIds.filter(
-                                              (id) => id !== column.id,
-                                            ),
-                                      }))
-                                    }
-                                  />
+                                label={translateUi("Tên trong dự án")}
+                                value={item.displayLabel ?? ""}
+                                onChange={(event) =>
+                                  updateProjectField(field, (current) => ({
+                                    ...current,
+                                    displayLabel: event.target.value,
+                                  }))
                                 }
                               />
-                            ))}
-                          </Stack>
-                        </Stack>
-                      </Stack>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </Stack>
+                              <TextField
+                                size="small"
+                                label={translateUi("Hậu tố")}
+                                value={item.displaySuffix ?? ""}
+                                onChange={(event) =>
+                                  updateProjectField(field, (current) => ({
+                                    ...current,
+                                    displaySuffix: event.target.value,
+                                  }))
+                                }
+                              />
+                              <TextField
+                                select
+                                size="small"
+                                label={translateUi("Vị trí trên bảng tổng hợp")}
+                                value={item.summaryProjectColumnId ?? ""}
+                                onChange={(event) =>
+                                  updateProjectField(field, (current) => ({
+                                    ...current,
+                                    summaryProjectColumnId: event.target.value || undefined,
+                                  }))
+                                }
+                              >
+                                <MenuItem value="">{translateUi("Không đưa lên bảng tổng hợp")}</MenuItem>
+                                {summaryColumns.map((summaryColumn) => (
+                                  <MenuItem
+                                    key={summaryColumn.id}
+                                    value={summaryColumn.id}
+                                    disabled={!summaryColumn.enabled}
+                                  >
+                                    {summaryColumn.label}
+                                    {!summaryColumn.enabled ? translateUi(" (đang ẩn)") : ""}
+                                  </MenuItem>
+                                ))}
+                              </TextField>
+                            </Box>
+                          ) : null}
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </Stack>
 
+                <Stack
+                  direction="row"
+                  sx={{ alignItems: "center", justifyContent: "space-between" }}
+                >
+                  <Box>
+                    <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>{translateUi("Chỉ tiêu theo tháng của mẫu")}</Typography>
+                    <Typography variant="body2" color="text.secondary">{translateUi("Các dự án dùng mẫu sẽ kế thừa những chỉ tiêu, cột nhập và ánh xạ dưới đây.")}</Typography>
+                  </Box>
+                  <Button variant="outlined" startIcon={<AddRounded />} onClick={openNewDefinition}>{translateUi("Thêm chỉ tiêu")}</Button>
+                </Stack>
+                {!fields.length && (
+                  <Alert severity="info">{translateUi("Mẫu chưa có chỉ tiêu theo tháng. Hãy thêm chỉ tiêu đầu tiên.")}</Alert>
+                )}
+                <Stack spacing={1}>
+                  {fields.map((field) => {
+                    const item = draft.fields.find((entry) => entry.fieldId === field.id);
+                    if (!item) return null;
+                    return (
+                      <Card key={field.id} variant="outlined">
+                        <CardContent sx={{ py: 1.5, "&:last-child": { pb: 1.5 } }}>
+                          <Stack spacing={1.25}>
+                            <Stack
+                              direction="row"
+                              sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}
+                            >
+                              <Box>
+                                <Typography sx={{ fontWeight: 700 }}>
+                                  {item.displayLabel || field.label}
+                                </Typography>
+                                <Typography variant="caption" color="text.secondary">
+                                  {semanticTypeLabel(field.semanticType)} ·{" "}
+                                  {inputModeLabel(field.inputMode)}
+                                </Typography>
+                              </Box>
+                              <Stack direction="row">
+                                <Tooltip
+                                  title={
+                                    definitionIsShared(field.id)
+                                      ? translateUi("Định nghĩa kỹ thuật này đang được mẫu khác dùng chung. Bạn vẫn có thể đổi tên và hậu tố riêng cho mẫu này.")
+                                      : translateUi("Sửa kiểu dữ liệu và cách nhập")
+                                  }
+                                >
+                                  <span>
+                                    <IconButton
+                                      size="small"
+                                      disabled={definitionIsShared(field.id)}
+                                      onClick={() => {
+                                        setDefinitionError("");
+                                        setDefinitionDraft(structuredClone(field));
+                                      }}
+                                    >
+                                      <EditOutlined fontSize="small" />
+                                    </IconButton>
+                                  </span>
+                                </Tooltip>
+                                <Tooltip title={translateUi("Bỏ chỉ tiêu khỏi mẫu")}>
+                                  <IconButton
+                                    size="small"
+                                    color="error"
+                                    onClick={() => removeTemplateField(field.id)}
+                                  >
+                                    <DeleteOutlineRounded fontSize="small" />
+                                  </IconButton>
+                                </Tooltip>
+                              </Stack>
+                            </Stack>
+                            <Stack
+                              direction={{ xs: "column", md: "row" }}
+                              sx={{ gap: 1, alignItems: { md: "center" } }}
+                            >
+                              <TextField
+                                size="small"
+                                label={translateUi("Tên hiển thị")}
+                                value={item.displayLabel ?? ""}
+                                onChange={(event) =>
+                                  updateField(field, (current) => ({
+                                    ...current,
+                                    displayLabel: event.target.value,
+                                  }))
+                                }
+                              />
+                              <TextField
+                                size="small"
+                                label={translateUi("Hậu tố")}
+                                value={item.displaySuffix ?? ""}
+                                onChange={(event) =>
+                                  updateField(field, (current) => ({
+                                    ...current,
+                                    displaySuffix: event.target.value,
+                                  }))
+                                }
+                              />
+                              <TextField
+                                size="small"
+                                type="number"
+                                label={translateUi("Dòng")}
+                                value={templateFieldRowNumber(draft, field.id)}
+                                onChange={(event) =>
+                                  moveFieldToRow(field.id, Number(event.target.value))
+                                }
+                                slotProps={{ htmlInput: { min: 1 } }}
+                                sx={{ minWidth: 100 }}
+                              />
+                              <TextField
+                                select
+                                size="small"
+                                label={translateUi("Chỉ tiêu tổng hợp")}
+                                value={item.summaryMetricId ?? ""}
+                                onChange={(event) =>
+                                  updateField(field, (current) => ({
+                                    ...current,
+                                    summaryMetricId: event.target.value || null,
+                                  }))
+                                }
+                                sx={{ minWidth: 210 }}
+                              >
+                                <MenuItem value="">{translateUi("Không tổng hợp")}</MenuItem>
+                                {[...state.monthlySummaryMetrics]
+                                  .filter(
+                                    (metric) =>
+                                      (metric.enabled &&
+                                        metric.semanticType === field.semanticType) ||
+                                      metric.id === item.summaryMetricId,
+                                  )
+                                  .sort((first, second) => first.sortOrder - second.sortOrder)
+                                  .map((metric) => (
+                                    <MenuItem
+                                      key={metric.id}
+                                      value={metric.id}
+                                      disabled={draft.fields.some(
+                                        (candidate) =>
+                                          candidate.fieldId !== field.id &&
+                                          candidate.summaryMetricId === metric.id,
+                                      )}
+                                    >
+                                      {metric.label}
+                                      {!metric.enabled && translateUi(" · Ngừng chọn mới")}
+                                    </MenuItem>
+                                  ))}
+                              </TextField>
+                              <Stack direction="row" sx={{ gap: 0.5, flexWrap: "wrap" }}>
+                                {state.monthlyColumns.map((column) => (
+                                  <FormControlLabel
+                                    key={column.id}
+                                    label={column.label}
+                                    control={
+                                      <Checkbox
+                                        size="small"
+                                        checked={item.allowedColumnIds.includes(column.id)}
+                                        onChange={(_, checked) =>
+                                          updateField(field, (current) => ({
+                                            ...current,
+                                            allowedColumnIds: checked
+                                              ? [...current.allowedColumnIds, column.id]
+                                              : current.allowedColumnIds.filter(
+                                                  (id) => id !== column.id,
+                                                ),
+                                          }))
+                                        }
+                                      />
+                                    }
+                                  />
+                                ))}
+                              </Stack>
+                            </Stack>
+                          </Stack>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </Stack>
+              </Stack>
+            </Box>
             <TemplateFieldDefinitionDialog
               draft={definitionDraft}
               error={definitionError}
@@ -908,9 +977,9 @@ function TemplateDialog({
         </DialogContent>
       )}
       <DialogActions>
-        <Button onClick={onClose}>Hủy</Button>
-        <Button variant="contained" onClick={onSave}>
-          Lưu mẫu
+        <Button onClick={onClose} disabled={saving}>{translateUi("Hủy")}</Button>
+        <Button variant="contained" onClick={onSave} disabled={saving}>
+          {saving ? translateUi("Đang chuyển…") : conversionSource ? translateUi("Tạo mẫu và chuyển dự án") : translateUi("Lưu mẫu")}
         </Button>
       </DialogActions>
     </Dialog>
@@ -930,32 +999,33 @@ function TemplateFieldDefinitionDialog({
   onClose: () => void;
   onSave: () => void;
 }) {
+  useI18n();
   if (!draft) return null;
   const displayModes = displayModesForField(draft.semanticType, "monthly");
   const displayModeLabels = {
-    number: "Số",
-    progress: "Thanh tiến độ",
-    text: "Văn bản",
-    badge: "Nhãn",
-    richText: "Văn bản định dạng",
-    date: "Ngày",
+    number: translateUi("Số"),
+    progress: translateUi("Thanh tiến độ"),
+    text: translateUi("Văn bản"),
+    badge: translateUi("Nhãn"),
+    richText: translateUi("Văn bản định dạng"),
+    date: translateUi("Ngày"),
   } as const;
   const inputModes: Array<{ value: InputMode; label: string }> = [
-    { value: "manual", label: "Nhập trực tiếp" },
-    { value: "formula", label: "Tính bằng công thức" },
-    { value: "fixed", label: "Giá trị cố định" },
+    { value: "manual", label: translateUi("Nhập trực tiếp") },
+    { value: "formula", label: translateUi("Tính bằng công thức") },
+    { value: "fixed", label: translateUi("Giá trị cố định") },
   ];
 
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>{draft.id ? "Sửa định nghĩa chỉ tiêu" : "Thêm chỉ tiêu cho mẫu"}</DialogTitle>
+      <DialogTitle>{draft.id ? translateUi("Sửa định nghĩa chỉ tiêu") : translateUi("Thêm chỉ tiêu cho mẫu")}</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
           {error && <Alert severity="warning">{error}</Alert>}
           <TextField
             autoFocus
             required
-            label="Tên chỉ tiêu"
+            label={translateUi("Tên chỉ tiêu")}
             value={draft.label}
             onChange={(event) => onChange({ ...draft, label: event.target.value })}
           />
@@ -968,7 +1038,7 @@ function TemplateFieldDefinitionDialog({
           >
             <TextField
               select
-              label="Kiểu dữ liệu"
+              label={translateUi("Kiểu dữ liệu")}
               value={draft.semanticType}
               onChange={(event) => {
                 const semanticType = event.target.value as SemanticType;
@@ -993,7 +1063,7 @@ function TemplateFieldDefinitionDialog({
             </TextField>
             <TextField
               select
-              label="Cách hiển thị"
+              label={translateUi("Cách hiển thị")}
               value={draft.displayMode}
               onChange={(event) =>
                 onChange({
@@ -1010,7 +1080,7 @@ function TemplateFieldDefinitionDialog({
             </TextField>
             <TextField
               select
-              label="Cách nhập"
+              label={translateUi("Cách nhập")}
               value={draft.inputMode}
               onChange={(event) =>
                 onChange({ ...draft, inputMode: event.target.value as InputMode })
@@ -1025,7 +1095,7 @@ function TemplateFieldDefinitionDialog({
             {draft.semanticType === "Number" && (
               <TextField
                 type="number"
-                label="Số chữ số thập phân"
+                label={translateUi("Số chữ số thập phân")}
                 value={draft.displayPrecision ?? 0}
                 onChange={(event) =>
                   onChange({
@@ -1036,12 +1106,12 @@ function TemplateFieldDefinitionDialog({
               />
             )}
             <TextField
-              label="Tiền tố hiển thị"
+              label={translateUi("Tiền tố hiển thị")}
               value={draft.prefix ?? ""}
               onChange={(event) => onChange({ ...draft, prefix: event.target.value || undefined })}
             />
             <TextField
-              label="Hậu tố hiển thị"
+              label={translateUi("Hậu tố hiển thị")}
               value={draft.suffix ?? ""}
               onChange={(event) => onChange({ ...draft, suffix: event.target.value || undefined })}
             />
@@ -1049,9 +1119,9 @@ function TemplateFieldDefinitionDialog({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Hủy</Button>
+        <Button onClick={onClose}>{translateUi("Hủy")}</Button>
         <Button variant="contained" onClick={onSave}>
-          {draft.id ? "Lưu chỉ tiêu" : "Thêm vào mẫu"}
+          {draft.id ? translateUi("Lưu chỉ tiêu") : translateUi("Thêm vào mẫu")}
         </Button>
       </DialogActions>
     </Dialog>

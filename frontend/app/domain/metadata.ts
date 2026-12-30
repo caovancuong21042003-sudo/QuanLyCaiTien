@@ -558,15 +558,19 @@ export function formatFieldValue(
     return match ? `${match[3]}/${match[2]}/${match[1]}` : text;
   }
   const numeric = typeof value === "number";
+  const normalizedNumeric = numeric ? (Object.is(value, -0) || value === 0 ? 0 : value) : 0;
   const hasProjectDecoration = notes?.leftNote !== undefined || notes?.rightNote !== undefined;
   const precision = numericDisplayPrecision(field);
   let formatted: string;
-  if (field.displayMode === "progress" && numeric)
+  if (field.displayMode === "progress" && numeric) {
+    const pct = progressPercent(normalizedNumeric, field);
     formatted = `${new Intl.NumberFormat("vi-VN", {
       maximumFractionDigits: precision,
-    }).format(progressPercent(value, field))}%`;
-  else if (numeric)
-    formatted = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: precision }).format(value);
+    }).format(Object.is(pct, -0) || pct === 0 ? 0 : pct)}%`;
+  } else if (numeric)
+    formatted = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: precision }).format(
+      normalizedNumeric,
+    );
   else return String(value);
 
   const left = notes?.leftNote ?? field.prefix;
@@ -578,4 +582,31 @@ export function formatFieldValue(
       ? `${formatted}%`
       : [formatted, right].filter((part) => part !== undefined && part !== "").join(" ");
   return [left, valueWithSuffix].filter((part) => part !== undefined && part !== "").join(" ");
+}
+
+/**
+ * Tìm công thức cột tổng hợp hiệu lực cho một dự án: ưu tiên công thức riêng theo projectId,
+ * sau đó mới dùng công thức chung (projectId rỗng).
+ */
+export function resolveSummaryColumnFormula(
+  summaryFormulas: KkvState["summaryFormulas"],
+  summaryId: string,
+  metricId: string,
+  columnId: string,
+  projectId?: string,
+) {
+  let fallback: KkvState["summaryFormulas"][number] | undefined;
+  for (const formula of summaryFormulas) {
+    if (
+      formula.targetKind !== "column" ||
+      formula.summaryId !== summaryId ||
+      formula.metricId !== metricId ||
+      formula.columnId !== columnId
+    ) {
+      continue;
+    }
+    if (projectId && formula.projectId === projectId) return formula;
+    if (!formula.projectId) fallback = formula;
+  }
+  return fallback;
 }

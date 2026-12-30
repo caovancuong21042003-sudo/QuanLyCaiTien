@@ -8,8 +8,10 @@ public sealed record RuntimeValue
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Axis { get; init; }
     public object? Value { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, object?>? Values { get; init; }
-    public static RuntimeValue Scalar(object? value) => new() { Value = value };
-    public static RuntimeValue Series(string axis, Dictionary<string, object?> values) => new() { Kind = "series", Axis = axis, Values = values };
+    private static object? NormalizeScalar(object? value) => value is double d && d == 0d ? 0d : value;
+    public static RuntimeValue Scalar(object? value) => new() { Value = NormalizeScalar(value) };
+    public static RuntimeValue Series(string axis, Dictionary<string, object?> values) =>
+        new() { Kind = "series", Axis = axis, Values = values.ToDictionary(kv => kv.Key, kv => NormalizeScalar(kv.Value)) };
 }
 public sealed record TraceEntry(string Label, string FieldId, string? ProjectId, int? Month, string? ColumnId, object? Value, string SemanticType, int? ReferenceDepth = null);
 public sealed record CalculationResult

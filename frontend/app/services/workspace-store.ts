@@ -217,6 +217,7 @@ export class WorkspaceStore {
     });
     entry.retryOnEdit = false;
     clearTimeout(entry.timer);
+    entry.timer = undefined;
     if (dirty && !entry.snapshot.error) {
       entry.timer = setTimeout(() => {
         void this.flush(scope).catch(() => {});
@@ -229,15 +230,18 @@ export class WorkspaceStore {
     const entry = this.entry(scope);
     if (entry.flush) return entry.flush;
     clearTimeout(entry.timer);
+    entry.timer = undefined;
     if (!entry.snapshot.dirty) return;
     if (entry.snapshot.error) throw new Error(entry.snapshot.error);
     const job = this.queue
       .catch(() => {})
       .then(async () => {
         this.publish(entry, { saving: true });
+        let lastCaptured = entry.snapshot.state;
         try {
           while (entry.base) {
             const captured = entry.snapshot.state;
+            lastCaptured = captured;
             const changes = workspaceChanges(entry.baseline, captured);
             if (!changes.length) break;
             for (const change of changes)
@@ -284,12 +288,13 @@ export class WorkspaceStore {
           const isValidationError = (error as { status?: number }).status === 400;
           const editedDuringFlush =
             entry.snapshot.dirty &&
-            workspaceChanges(entry.baseline, entry.snapshot.state).length > 0;
+            workspaceChanges(lastCaptured, entry.snapshot.state).length > 0;
           entry.retryOnEdit = isValidationError;
           this.publish(entry, { error: (error as Error).message });
-          if (isValidationError && editedDuringFlush && entry.timer) {
+          if (isValidationError && editedDuringFlush) {
             clearTimeout(entry.timer);
             entry.timer = setTimeout(() => {
+              entry.timer = undefined;
               this.publish(entry, { error: "" });
               void this.flush(scope).catch(() => {});
             }, 350);
@@ -316,6 +321,7 @@ export class WorkspaceStore {
     const entry = this.entry(scope);
     if (entry.flush) await entry.flush.catch(() => {});
     clearTimeout(entry.timer);
+    entry.timer = undefined;
     entry.epoch++;
     this.publish(entry, { dirty: false, error: "", stale: true });
     await this.ensure(scope, true);
@@ -518,7 +524,13 @@ export class WorkspaceStore {
   retryCalculations(scope: WorkspaceScope) {
     return this.calculate(this.entry(scope));
   }
-  async previews(scope: WorkspaceScope, ast: unknown, contexts: unknown[], signal: AbortSignal) {
+  async previews(
+    scope: WorkspaceScope,
+    ast: unknown,
+    contexts: unknown[],
+    signal: AbortSignal,
+    formulaOptions?: Record<string, unknown>,
+  ) {
     await this.flush(scope);
     const entry = this.entry(scope);
     if (!entry.base || entry.snapshot.error)
@@ -527,6 +539,7 @@ export class WorkspaceStore {
       {
         contexts,
         ast,
+        ...(formulaOptions ? { formulaOptions } : {}),
         projectVersions: Object.fromEntries(
           entry.snapshot.state.projects.map((project) => [project.id, project.version ?? ""]),
         ),

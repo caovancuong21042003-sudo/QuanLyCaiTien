@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   analyzeParentheses,
   completeMissingClosingParentheses,
+  diagnoseFormulaAst,
   formulasAreEquivalent,
 } from "../formula/formula-validation";
 import { binary, lit, ref } from "../formula/ast";
@@ -31,5 +32,18 @@ describe("kiểm tra dấu ngoặc công thức", () => {
 
     expect(formulasAreEquivalent(template, binary("*", ref("reduction"), lit(2)))).toBe(true);
     expect(formulasAreEquivalent(template, binary("*", ref("reduction"), lit(3)))).toBe(false);
+  });
+
+  it("chẩn đoán đúng hàm không tồn tại và sai số lượng tham số", () => {
+    expect(
+      diagnoseFormulaAst({ kind: "function", name: "FOOBAR", args: [lit(1), lit(2)] }),
+    ).toContain("FOOBAR");
+    expect(diagnoseFormulaAst({ kind: "function", name: "IFBLANK", args: [lit(1)] })).toContain(
+      "IFBLANK",
+    );
+    expect(diagnoseFormulaAst({ kind: "function", name: "ROUND", args: [lit(3.6)] })).toBeUndefined();
+    expect(
+      diagnoseFormulaAst({ kind: "function", name: "IFBLANK", args: [lit(null), lit(5)] }),
+    ).toBeUndefined();
   });
 });

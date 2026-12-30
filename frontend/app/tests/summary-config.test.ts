@@ -321,4 +321,218 @@ describe("cấu hình tổng hợp", () => {
     );
     expect(result).toMatchObject({ state: "Error", errorCode: "CircularDependency" });
   });
+
+  it("ưu tiên công thức cột tổng hợp riêng theo projectId và fallback về công thức chung cho các dự án khác", () => {
+    const state = createSeedState();
+    const annualSummaryId = state.summaryColumns[0].id;
+    const [projectA, projectB] = state.projects;
+    const baseEngine = new FormulaEngine(state);
+    const baseA = baseEngine.calculateSummaryColumn(
+      projectA.id,
+      annualSummaryId,
+      "savingUsd",
+      state.selectedYear,
+      "actual",
+    );
+    const baseB = baseEngine.calculateSummaryColumn(
+      projectB.id,
+      annualSummaryId,
+      "savingUsd",
+      state.selectedYear,
+      "actual",
+    );
+
+    // Ghi đè công thức Tổng năm cho riêng projectA thành hằng số 9999 để kiểm chứng tách biệt hoàn toàn
+    state.summaryFormulas.push({
+      id: "summary-formula-override-project-a",
+      targetKind: "column",
+      summaryId: annualSummaryId,
+      metricId: "savingUsd",
+      columnId: "actual",
+      projectId: projectA.id,
+      formula: {
+        id: "formula-override-project-a",
+        ast: { kind: "literal", value: 9999 },
+        internalExpression: "9999",
+        businessExpression: "9999",
+      },
+    });
+
+    const overrideEngine = new FormulaEngine(state);
+    const nextA = overrideEngine.calculateSummaryColumn(
+      projectA.id,
+      annualSummaryId,
+      "savingUsd",
+      state.selectedYear,
+      "actual",
+    );
+    const nextB = overrideEngine.calculateSummaryColumn(
+      projectB.id,
+      annualSummaryId,
+      "savingUsd",
+      state.selectedYear,
+      "actual",
+    );
+
+    expect(baseA.value.kind === "scalar" ? baseA.value.value : null).not.toBe(9999);
+    expect(nextA.value.kind === "scalar" ? nextA.value.value : null).toBe(9999);
+    expect(nextB.value.kind === "scalar" ? nextB.value.value : null).toBe(
+      baseB.value.kind === "scalar" ? baseB.value.value : null,
+    );
+  });
+
+  it("công thức cột tổng hợp riêng của dự án tham chiếu được trực tiếp trường riêng của dự án đó", () => {
+    const state = createSeedState();
+    const annualSummaryId = state.summaryColumns[0].id;
+    const projectA = state.projects[0];
+    const projectFieldId = "custom-project-bonus";
+    state.fieldDefinitions.push({
+      id: projectFieldId,
+      code: projectFieldId,
+      label: "Thưởng riêng dự án A",
+      scope: "project",
+      ownerType: "project",
+      ownerId: projectA.id,
+      columnType: "standalone",
+      semanticType: "Number",
+      displayMode: "number",
+      displayPrecision: 2,
+      inputMode: "manual",
+      rowIndex: 1,
+      sortOrder: 999,
+    });
+    state.fieldValues.push({
+      projectId: projectA.id,
+      fieldId: projectFieldId,
+      value: 500,
+    });
+
+    const baseEngine = new FormulaEngine(state);
+    const baseAnnual = baseEngine.calculateSummaryColumn(
+      projectA.id,
+      annualSummaryId,
+      "savingUsd",
+      state.selectedYear,
+      "actual",
+    );
+    const baseNum = baseAnnual.value.kind === "scalar" ? Number(baseAnnual.value.value) : 0;
+    expect(baseNum).toBeGreaterThan(0);
+
+    state.summaryFormulas.push({
+      id: "summary-formula-override-with-project-field",
+      targetKind: "column",
+      summaryId: annualSummaryId,
+      metricId: "savingUsd",
+      columnId: "actual",
+      projectId: projectA.id,
+      formula: {
+        id: "formula-override-with-project-field",
+        ast: {
+          kind: "binary",
+          operator: "+",
+          left: {
+            kind: "function",
+            name: "SUM",
+            args: [
+              {
+                kind: "metricReference",
+                metricId: "savingUsd",
+                columnId: "actual",
+                period: { kind: "range", from: 1, to: 12 },
+              },
+            ],
+          },
+          right: {
+            kind: "fieldReference",
+            fieldId: projectFieldId,
+          },
+        },
+        internalExpression: `SUM([metric:savingUsd|actual|range:1..12]) + [ref:${projectFieldId}]`,
+        businessExpression: "SUM([Hiệu quả]) + [Thưởng riêng dự án A]",
+      },
+    });
+
+    const overrideEngine = new FormulaEngine(state);
+    const result = overrideEngine.calculateSummaryColumn(
+      projectA.id,
+      annualSummaryId,
+      "savingUsd",
+      state.selectedYear,
+      "actual",
+    );
+    expect(result.state).toBe("Value");
+    expect(result.value.kind === "scalar" ? result.value.value : null).toBeCloseTo(
+      baseNum + 500,
+      6,
+    );
+  });
+
+  it("công thức tổng hợp chung hỗ trợ Lịch làm việc (workingDays) và Cột thông tin dự án chung (pcol)", () => {
+    const state = createSeedState();
+    const annualSummaryId = state.summaryColumns[0].id;
+    const projectA = state.projects[0];
+    const investmentSummaryCol = state.summaryProjectColumns.find((col) =>
+      col.label.toLowerCase().includes("vốn"),
+    );
+    expect(investmentSummaryCol).toBeTruthy();
+
+    // Test 1: Cột tổng hợp chung dùng lịch làm việc (SUM workingDays T1..T12)
+    const calAst = parseFormula("SUM([ref:workingDays||range:1-12])");
+    state.summaryFormulas = state.summaryFormulas.map((item) =>
+      item.targetKind === "column" &&
+      item.summaryId === annualSummaryId &&
+      item.metricId === "savingUsd" &&
+      item.columnId === "actual"
+        ? {
+            ...item,
+            formula: {
+              ...item.formula,
+              ast: calAst,
+              internalExpression: "SUM([ref:workingDays||range:1-12])",
+            },
+          }
+        : item,
+    );
+    const calEngine = new FormulaEngine(state);
+    const calRes = calEngine.calculateSummaryColumn(
+      projectA.id,
+      annualSummaryId,
+      "savingUsd",
+      state.selectedYear,
+      "actual",
+    );
+    const expectedDays = state.calendarValues
+      .filter((v) => v.fieldId === "workingDays" && v.year === state.selectedYear)
+      .reduce((sum, v) => sum + Number(v.value ?? 0), 0);
+    expect(calRes.state).toBe("Value");
+    expect(calRes.value.kind === "scalar" ? calRes.value.value : null).toBe(expectedDays);
+
+    // Test 2: Cột tổng hợp chung dùng Cột thông tin dự án chung (pcol)
+    const pcolAst = parseFormula(`[pcol:${investmentSummaryCol!.id}] * 2`);
+    state.summaryFormulas = state.summaryFormulas.map((item) =>
+      item.targetKind === "column" &&
+      item.summaryId === annualSummaryId &&
+      item.metricId === "savingUsd" &&
+      item.columnId === "actual"
+        ? {
+            ...item,
+            formula: {
+              ...item.formula,
+              ast: pcolAst,
+              internalExpression: `[pcol:${investmentSummaryCol!.id}] * 2`,
+            },
+          }
+        : item,
+    );
+    const pcolEngine = new FormulaEngine(state);
+    const pcolRes = pcolEngine.calculateSummaryColumn(
+      projectA.id,
+      annualSummaryId,
+      "savingUsd",
+      state.selectedYear,
+      "actual",
+    );
+    expect(pcolRes.state).toBe("Value");
+    expect(pcolRes.value.kind === "scalar" ? Number(pcolRes.value.value) : 0).toBeGreaterThan(0);
+  });
 });

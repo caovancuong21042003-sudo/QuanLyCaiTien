@@ -101,9 +101,6 @@ export function ProjectManagementPage({
           </Typography>
         </Box>
         <Stack direction="row" spacing={1}>
-          <Button startIcon={<RefreshRounded />} onClick={refresh} disabled={busy}>
-            {t("projects.reload")}
-          </Button>
           {projects.length > 0 && (
             <Button
               variant="contained"

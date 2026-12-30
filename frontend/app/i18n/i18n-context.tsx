@@ -257,6 +257,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         projectFieldTemplates: state.projectFieldTemplates.map((tpl) => ({
           ...tpl,
           label: resolveLabel("FieldTemplate", tpl.id, "label", tpl.label),
+          description: tpl.description
+            ? resolveLabel("FieldTemplate", tpl.id, "description", tpl.description)
+            : tpl.description,
           projectFields: (tpl.projectFields ?? []).map((pf) => ({
             ...pf,
             displayLabel: pf.displayLabel

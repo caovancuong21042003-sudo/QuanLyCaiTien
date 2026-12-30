@@ -87,16 +87,18 @@ function yPosition(value: number, domain: Domain, top: number, height: number) {
 }
 
 function shortNumber(value: number) {
-  const absolute = Math.abs(value);
+  const safe = Object.is(value, -0) || Math.abs(value) < 1e-12 ? 0 : value;
+  const absolute = Math.abs(safe);
   if (absolute >= 1_000_000)
-    return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(value / 1_000_000)}tr`;
+    return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(safe / 1_000_000)}tr`;
   if (absolute >= 1_000)
-    return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(value / 1_000)}k`;
-  return new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(value);
+    return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(safe / 1_000)}k`;
+  return new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(safe);
 }
 
 function fullNumber(value: number, prefix?: string, suffix?: string) {
-  const formatted = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 4 }).format(value);
+  const safe = Object.is(value, -0) || Math.abs(value) < 1e-12 ? 0 : value;
+  const formatted = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 }).format(safe);
   const prefixed = prefix ? `${prefix}${formatted}` : formatted;
   return suffix ? `${prefixed}${suffix === "%" ? "" : " "}${suffix}` : prefixed;
 }

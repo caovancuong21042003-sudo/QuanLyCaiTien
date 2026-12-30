@@ -441,8 +441,9 @@ export function ProjectFieldManagerDrawer({
             sx: {
               m: { xs: 1, sm: 3 },
               width: { xs: "calc(100% - 16px)", sm: "calc(100% - 48px)" },
-              height: { xs: "calc(100dvh - 16px)", sm: "calc(100dvh - 48px)" },
-              maxHeight: 900,
+              height: { xs: "calc(100dvh - 16px)", sm: "min(860px, calc(100dvh - 48px))" },
+              maxHeight: { xs: "calc(100dvh - 16px)", sm: "calc(100dvh - 48px)" },
+              overflow: "hidden",
               borderRadius: 3,
             },
           },

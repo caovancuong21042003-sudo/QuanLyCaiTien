@@ -1,4 +1,35 @@
 import type { FormulaAst } from "./ast";
+import {
+  canonicalFunctionName,
+  formulaFunctionNames,
+  hasValidFunctionArity,
+} from "./function-catalog";
+import { translateUi } from "../i18n/ui-translate";
+
+const knownFunctionNames = new Set(formulaFunctionNames());
+
+/** Tìm tên hàm không tồn tại hoặc sai số lượng tham số trong AST để báo lỗi cụ thể cho người dùng. */
+export function diagnoseFormulaAst(ast: FormulaAst | null | undefined): string | undefined {
+  if (!ast) return undefined;
+  if (ast.kind === "binary") {
+    return diagnoseFormulaAst(ast.left) ?? diagnoseFormulaAst(ast.right);
+  }
+  if (ast.kind === "function") {
+    const rawName = ast.name.toUpperCase();
+    const canonical = canonicalFunctionName(rawName);
+    if (!knownFunctionNames.has(rawName) && !knownFunctionNames.has(canonical)) {
+      return translateUi(`Hàm “${ast.name}” không được hỗ trợ.`);
+    }
+    if (!hasValidFunctionArity(canonical, ast.args.length)) {
+      return translateUi(`Hàm ${canonical} sai số lượng tham số.`);
+    }
+    for (const arg of ast.args) {
+      const nested = diagnoseFormulaAst(arg);
+      if (nested) return nested;
+    }
+  }
+  return undefined;
+}
 
 export interface ParenthesisAnalysis {
   missingClosingCount: number;

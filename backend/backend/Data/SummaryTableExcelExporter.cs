@@ -270,6 +270,16 @@ public static class SummaryTableExcelExporter
         {
             var cols = monthlyColumns.Where(m => sc.ColumnIds.Contains(m.Id)).ToList();
             summaryColSubColumns.Add((sc, cols));
+            if (sc.SingleColumn && cols.Count == 1)
+            {
+                var mc = cols[0];
+                ws.Range(headerRow1, col, headerRow2, col).Merge();
+                ws.Cell(headerRow1, col).Value = SummaryColLabel(sc);
+                ws.Column(col).Width = 15.5;
+                summaryColMap[(sc.Id, mc.Id)] = col;
+                col++;
+                continue;
+            }
             var start = col;
             foreach (var mc in cols)
             {
@@ -430,7 +440,7 @@ public static class SummaryTableExcelExporter
             foreach (var mc in cols)
             {
                 var c = summaryColMap[(sc.Id, mc.Id)];
-                ws.Cell(headerRow2, c).Style.Fill.BackgroundColor = XLColor.FromHtml("#C8E3E5");
+                ws.Cell(sc.SingleColumn && cols.Count == 1 ? headerRow1 : headerRow2, c).Style.Fill.BackgroundColor = XLColor.FromHtml("#C8E3E5");
             }
         }
 
@@ -541,10 +551,9 @@ public static class SummaryTableExcelExporter
                     {
                         foreach (var mc in cols)
                         {
-                            if (!item.AllowedColumnIds.Contains(mc.Id)) continue;
-                            var hasFormula = config.SummaryFormulas.Any(f =>
-                                f.TargetKind == "column" && f.SummaryId == sc.Id &&
-                                f.MetricId == item.SummaryMetricId && f.ColumnId == mc.Id);
+                            if (!sc.SingleColumn && !item.AllowedColumnIds.Contains(mc.Id)) continue;
+                            var hasFormula = SummaryFormula.ResolveColumnFormula(
+                                config.SummaryFormulas, sc.Id, item.SummaryMetricId, mc.Id, p.Id) != null;
                             if (!hasFormula) continue;
                             registry.Register(
                                 ExcelCellRegistry.SummaryColumnKey(p.Id, sc.Id, item.SummaryMetricId, mc.Id),
@@ -658,6 +667,20 @@ public static class SummaryTableExcelExporter
                         var f = engine.EffectiveFormula(q);
                         if (f is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty("ast", out var ast))
                             EnqueueMissing(q, ast);
+                    }
+                }
+                if (!string.IsNullOrEmpty(item.SummaryMetricId))
+                {
+                    foreach (var (sc, cols) in summaryColSubColumns)
+                    {
+                        foreach (var mc in cols)
+                        {
+                            if (!sc.SingleColumn && !item.AllowedColumnIds.Contains(mc.Id)) continue;
+                            var def = SummaryFormula.ResolveColumnFormula(
+                                config.SummaryFormulas, sc.Id, item.SummaryMetricId, mc.Id, block.Project.Id);
+                            if (def != null && def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("ast", out var ast))
+                                EnqueueMissing(new CalculationQuery(block.Project.Id, item.SummaryMetricId, year, sc.Months.DefaultIfEmpty(12).Max(), mc.Id, "summaryColumn", sc.Id), ast);
+                        }
                     }
                 }
             }
@@ -1007,16 +1030,17 @@ public static class SummaryTableExcelExporter
                             cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#E6F4F1");
                             cell.Style.Font.Bold = true;
                         }
-                        if (!item.AllowedColumnIds.Contains(mc.Id) || string.IsNullOrEmpty(item.SummaryMetricId)) continue;
-                        var def = config.SummaryFormulas.Find(f =>
-                            f.TargetKind == "column" && f.SummaryId == sc.Id &&
-                            f.MetricId == item.SummaryMetricId && f.ColumnId == mc.Id);
+                        if ((!sc.SingleColumn && !item.AllowedColumnIds.Contains(mc.Id)) || string.IsNullOrEmpty(item.SummaryMetricId)) continue;
+                        var def = SummaryFormula.ResolveColumnFormula(
+                            config.SummaryFormulas, sc.Id, item.SummaryMetricId, mc.Id, p.Id);
                         if (def == null) continue;
 
                         var q = new CalculationQuery(p.Id, item.SummaryMetricId, year, 12, mc.Id, "summaryColumn", sc.Id);
                         var res = engine.Calculate(q);
-                        var formula = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("ast", out var ast)
-                            ? compiler.TryCompile(q with { Month = sc.Months.DefaultIfEmpty(12).Max() }, ast, mainSheetName)
+                        var scOnError = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("onError", out var scOe) && scOe.ValueKind == JsonValueKind.String ? scOe.GetString() : null;
+                        var scBlankEmpty = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("blankWhenInputsEmpty", out var scBe) && scBe.ValueKind == JsonValueKind.True;
+                        var formula = (!scBlankEmpty || res.Value.Value != null) && def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("ast", out var ast)
+                            ? compiler.TryCompile(q with { Month = sc.Months.DefaultIfEmpty(12).Max() }, ast, mainSheetName, onError: scOnError)
                             : null;
                         WriteFormulaOrFallback(cell, mainSheetName, r, sCol, formula, res, item.Field, compactMonthSuffix, RecordCachedValue, ui: ui);
                     }
@@ -1112,8 +1136,10 @@ public static class SummaryTableExcelExporter
                         var mCol = monthColMap[(month, mc.Id)];
                         var q = new CalculationQuery(repProjectId, fr.Metric.Id, year, month, mc.Id, "summaryRow", fr.SummaryRow.Id);
                         var res = engine.Calculate(q);
-                        var formula = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("ast", out var ast)
-                            ? compiler.TryCompile(q, ast, mainSheetName)
+                        var srOnError = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("onError", out var srOe) && srOe.ValueKind == JsonValueKind.String ? srOe.GetString() : null;
+                        var srBlankEmpty = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("blankWhenInputsEmpty", out var srBe) && srBe.ValueKind == JsonValueKind.True;
+                        var formula = (!srBlankEmpty || res.Value.Value != null) && def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("ast", out var ast)
+                            ? compiler.TryCompile(q, ast, mainSheetName, onError: srOnError)
                             : null;
                         WriteFormulaOrFallback(ws.Cell(r, mCol), mainSheetName, r, mCol, formula, res, pseudoField, compactFooterSuffix, RecordCachedValue, highlightNegativeRed: IsVarianceRow(fr.SummaryRow));
                     }
@@ -1130,8 +1156,10 @@ public static class SummaryTableExcelExporter
                     var sCol = summaryColMap[(sc.Id, mc.Id)];
                     var q = new CalculationQuery(repProjectId, fr.Metric.Id, year, 12, mc.Id, "summaryIntersection", fr.SummaryRow.Id, sc.Id);
                     var res = engine.Calculate(q);
-                    var formula = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("ast", out var ast)
-                        ? compiler.TryCompile(q, ast, mainSheetName)
+                    var siOnError = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("onError", out var siOe) && siOe.ValueKind == JsonValueKind.String ? siOe.GetString() : null;
+                    var siBlankEmpty = def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("blankWhenInputsEmpty", out var siBe) && siBe.ValueKind == JsonValueKind.True;
+                    var formula = (!siBlankEmpty || res.Value.Value != null) && def.Formula.ValueKind == JsonValueKind.Object && def.Formula.TryGetProperty("ast", out var ast)
+                        ? compiler.TryCompile(q, ast, mainSheetName, onError: siOnError)
                         : null;
                     WriteFormulaOrFallback(ws.Cell(r, sCol), mainSheetName, r, sCol, formula, res, pseudoField, compactFooterSuffix, RecordCachedValue, highlightNegativeRed: IsVarianceRow(fr.SummaryRow));
                 }
@@ -1711,7 +1739,7 @@ public static class SummaryTableExcelExporter
 
         cs.PageSetup.PageOrientation = XLPageOrientation.Landscape;
         cs.PageSetup.PaperSize = XLPaperSize.A4Paper;
-        cs.PageSetup.FitToPages(1, 1);
+        cs.PageSetup.FitToPages(1, 0);
 
         // Native Excel Combo Chart
         var barSeries = new List<ExcelChartSeriesSpec>
@@ -1730,13 +1758,16 @@ public static class SummaryTableExcelExporter
             lineSeries.Add(new($"{quotedChart}!$C$4", $"{quotedChart}!$C$5:$C$16", "#0D9488"));
         }
 
+        var chartLang = text.LanguageMode == "ja" ? "ja-JP" : "vi-VN";
         charts.Add(new ExcelComboChartSpec(
             chartSheetName,
             $"{ui.ChartGraphicTitle} — {metricTitle}{unitSuffix}",
             $"{quotedChart}!$A$5:$A$16",
             barSeries,
             lineSeries,
-            FromCol: 6, FromRow: 3, ToCol: 14, ToRow: 18));
+            FromCol: 6, FromRow: 3, ToCol: 14, ToRow: 18,
+            UseSecondaryAxis: true,
+            EditingLanguage: chartLang));
 
         // 2. Xuất thêm toàn bộ các biểu đồ đã cấu hình trong màn Biểu đồ (/charts)
         AppendConfiguredCharts(
@@ -1796,17 +1827,31 @@ public static class SummaryTableExcelExporter
                 seriesData.Add((s, displayLabel, points));
             }
 
-            // Sắp xếp và giới hạn TopN nếu là trục dự án
+            // Sắp xếp và giới hạn TopN nếu là trục dự án hoặc biểu đồ tròn/vành khuyên
+            var isPieOrDonut =
+                string.Equals(def.Presentation, "pie", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(def.Presentation, "donut", StringComparison.OrdinalIgnoreCase);
             var order = Enumerable.Range(0, rawCategories.Count).ToList();
-            if (isProjectAxis && seriesData.Count > 0)
+            if (seriesData.Count > 0)
             {
                 var firstPoints = seriesData[0].Points;
-                if (string.Equals(def.CategorySort, "valueDesc", StringComparison.OrdinalIgnoreCase))
+                if (isPieOrDonut)
+                {
+                    var positiveOrder = order.Where(i => firstPoints[i].Value > 0).ToList();
+                    if (positiveOrder.Count > 0) order = positiveOrder;
                     order = order.OrderByDescending(i => firstPoints[i].Value).ToList();
-                else if (string.Equals(def.CategorySort, "valueAsc", StringComparison.OrdinalIgnoreCase))
-                    order = order.OrderBy(i => firstPoints[i].Value).ToList();
-                if (def.TopN is > 0 && order.Count > def.TopN.Value)
-                    order = order.Take(def.TopN.Value).ToList();
+                    var pieLimit = def.TopN is > 0 ? def.TopN.Value : 8;
+                    if (order.Count > pieLimit) order = order.Take(pieLimit).ToList();
+                }
+                else if (isProjectAxis)
+                {
+                    if (string.Equals(def.CategorySort, "valueDesc", StringComparison.OrdinalIgnoreCase))
+                        order = order.OrderByDescending(i => firstPoints[i].Value).ToList();
+                    else if (string.Equals(def.CategorySort, "valueAsc", StringComparison.OrdinalIgnoreCase))
+                        order = order.OrderBy(i => firstPoints[i].Value).ToList();
+                    if (def.TopN is > 0 && order.Count > def.TopN.Value)
+                        order = order.Take(def.TopN.Value).ToList();
+                }
             }
 
             var chartTitle = text.Resolve("ChartDefinition", def.Id, "label", def.Name, bilingualInline: true);
@@ -1909,6 +1954,13 @@ public static class SummaryTableExcelExporter
             var chartFromRow = headerRow - 1;
             var chartToRow = Math.Max(chartFromRow + 14, lastDataRow + 1);
 
+            var useSecondaryAxis =
+                chartKind == "combo" &&
+                customBars.Count > 0 &&
+                customLines.Count > 0 &&
+                def.Series.Any(s => string.Equals(s.ValueAxis, "right", StringComparison.OrdinalIgnoreCase));
+            var chartLang = text.LanguageMode == "ja" ? "ja-JP" : "vi-VN";
+
             charts.Add(new ExcelComboChartSpec(
                 chartSheetName,
                 chartTitle,
@@ -1920,7 +1972,9 @@ public static class SummaryTableExcelExporter
                 ToCol: chartToCol,
                 ToRow: chartToRow,
                 ChartKind: chartKind,
-                Stacked: stacked));
+                Stacked: stacked,
+                UseSecondaryAxis: useSecondaryAxis,
+                EditingLanguage: chartLang));
 
             cursorRow = Math.Max(lastDataRow, chartToRow) + 3;
         }
@@ -2015,7 +2069,12 @@ public static class SummaryTableExcelExporter
         if (effectiveFormula is { ValueKind: JsonValueKind.Object } fObj && fObj.TryGetProperty("ast", out var ast))
         {
             var res = engine.Calculate(query);
-            var compiled = compiler.TryCompile(query, ast, sheetName, field.ErrorPolicy);
+            var fOnError = fObj.TryGetProperty("onError", out var fOe) && fOe.ValueKind == JsonValueKind.String ? fOe.GetString() : null;
+            var suppressBlankFormula =
+                ((fObj.TryGetProperty("onlyFromStartMonth", out var osProp) && osProp.ValueKind == JsonValueKind.True) ||
+                 (fObj.TryGetProperty("blankWhenInputsEmpty", out var beProp) && beProp.ValueKind == JsonValueKind.True)) &&
+                res.Value.Kind == "scalar" && res.Value.Value == null;
+            var compiled = suppressBlankFormula ? null : compiler.TryCompile(query, ast, sheetName, field.ErrorPolicy, onError: fOnError);
             WriteFormulaOrFallback(cell, sheetName, row, col, compiled, res, field, formatSuffix, recordCached, centerAlign: centerAlign, ui: ui);
             return;
         }

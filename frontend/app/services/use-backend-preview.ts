@@ -3,9 +3,13 @@ import { useKkv } from "../context/kkv-context";
 import type { CalculationResult } from "../domain/calculation-result";
 import type { CalculationQuery } from "./calculations-api";
 
-export function useBackendPreview(ast: unknown, contexts: CalculationQuery[]) {
+export function useBackendPreview(
+  ast: unknown,
+  contexts: CalculationQuery[],
+  formulaOptions?: Record<string, unknown>,
+) {
   const { previews, state } = useKkv();
-  const key = JSON.stringify({ ast, contexts });
+  const key = JSON.stringify({ ast, contexts, formulaOptions: formulaOptions ?? null });
   const [response, setResponse] = useState<{
     key: string;
     results: CalculationResult[];
@@ -18,7 +22,12 @@ export function useBackendPreview(ast: unknown, contexts: CalculationQuery[]) {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       const request = JSON.parse(key);
-      void previews(request.ast, request.contexts, controller.signal).then(
+      void previews(
+        request.ast,
+        request.contexts,
+        controller.signal,
+        request.formulaOptions ?? undefined,
+      ).then(
         (results) => {
           if (!controller.signal.aborted) setResponse({ key, results, error: "", loading: false });
         },

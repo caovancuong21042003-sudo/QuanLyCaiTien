@@ -1,4 +1,4 @@
-import { MenuItem, TextField, type SxProps, type Theme } from "@mui/material";
+import { InputAdornment, MenuItem, TextField, type SxProps, type Theme } from "@mui/material";
 import type { ProjectFieldDefinition } from "../../domain/types";
 import {
   editorValue,
@@ -14,6 +14,7 @@ const inputFormatters = new Map<number, Intl.NumberFormat>();
 function formatNumberInput(value: string, precision: number): string {
   const number = Number(value);
   if (value.trim() === "" || !Number.isFinite(number)) return value;
+  const normalized = Object.is(number, -0) || number === 0 ? 0 : number;
   let formatter = inputFormatters.get(precision);
   if (!formatter) {
     // input type="number" dùng dấu chấm và không nhận dấu phân nhóm hàng nghìn.
@@ -23,7 +24,7 @@ function formatNumberInput(value: string, precision: number): string {
     });
     inputFormatters.set(precision, formatter);
   }
-  return formatter.format(number);
+  return formatter.format(normalized);
 }
 
 interface TypedFieldInputProps {
@@ -40,6 +41,8 @@ interface TypedFieldInputProps {
   min?: number;
   max?: number;
   step?: number | "any";
+  startText?: string;
+  endText?: string;
 }
 
 export function TypedFieldInput({
@@ -56,6 +59,8 @@ export function TypedFieldInput({
   min,
   max,
   step = "any",
+  startText,
+  endText,
 }: TypedFieldInputProps) {
   useI18n();
   if (field.semanticType === "Boolean") {
@@ -81,6 +86,13 @@ export function TypedFieldInput({
   }
 
   const numeric = field.semanticType === "Number";
+  const clampNumeric = (parsed: unknown) => {
+    if (!numeric || typeof parsed !== "number" || !Number.isFinite(parsed)) return parsed;
+    let next = parsed;
+    if (min != null && next < min) next = min;
+    if (max != null && next > max) next = max;
+    return Object.is(next, -0) || next === 0 ? 0 : next;
+  };
   return (
     <BufferedTextField
       label={label}
@@ -89,6 +101,18 @@ export function TypedFieldInput({
       formatDisplay={
         numeric ? (raw) => formatNumberInput(raw, numericDisplayPrecision(field)) : undefined
       }
+      normalizeOnBlur={
+        numeric && (min != null || max != null)
+          ? (raw) => {
+              const trimmed = raw.trim();
+              if (!trimmed) return "";
+              const parsed = Number(trimmed);
+              if (!Number.isFinite(parsed)) return raw;
+              const clamped = clampNumeric(parsed);
+              return String(clamped);
+            }
+          : undefined
+      }
       disabled={disabled}
       autoFocus={autoFocus}
       size={size}
@@ -96,18 +120,29 @@ export function TypedFieldInput({
       sx={sx}
       slotProps={{
         inputLabel: field.semanticType === "Date" ? { shrink: true } : undefined,
+        input:
+          startText || endText
+            ? {
+                ...(startText
+                  ? {
+                      startAdornment: (
+                        <InputAdornment position="start">{startText}</InputAdornment>
+                      ),
+                    }
+                  : {}),
+                ...(endText
+                  ? {
+                      endAdornment: <InputAdornment position="end">{endText}</InputAdornment>,
+                    }
+                  : {}),
+              }
+            : undefined,
         htmlInput: {
           "aria-label": ariaLabel,
-          ...(numeric
-            ? {
-                step,
-                min: min ?? (field.displayMode === "progress" ? 0 : undefined),
-                max: max ?? (field.displayMode === "progress" ? 100 : undefined),
-              }
-            : {}),
+          ...(numeric ? { min, max, step } : {}),
         },
       }}
-      onCommit={(raw) => onCommit(parseEditorValue(raw, field))}
+      onCommit={(raw) => onCommit(clampNumeric(parseEditorValue(raw, field)))}
     />
   );
 }

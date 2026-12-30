@@ -32,6 +32,7 @@ import {
   effectiveMonthlySummaryMetricId,
   numericValueNotes,
   projectFieldsForSummaryColumn,
+  resolveSummaryColumnFormula,
   richTextToPlainText,
   summaryMetricAsField,
 } from "../domain/metadata";
@@ -369,15 +370,18 @@ export function ProjectTablePage({
     rowIndex: number,
   ) => (
     <Stack spacing={0.75}>
-      {metricsForRow(projectId, rowIndex, columnId).map((field) => {
+      {(summary.singleColumn
+        ? (projectTableModels.get(projectId)?.monthlyFieldsByRow.get(rowIndex) ?? [])
+        : metricsForRow(projectId, rowIndex, columnId)
+      ).map((field) => {
         const metricId = effectiveMonthlySummaryMetricId(state, projectId, field.id);
         if (!metricId) return <Box key={field.id} sx={{ minHeight: 20 }} />;
-        const definition = state.summaryFormulas.find(
-          (item) =>
-            item.targetKind === "column" &&
-            item.summaryId === summary.id &&
-            item.metricId === metricId &&
-            item.columnId === columnId,
+        const definition = resolveSummaryColumnFormula(
+          state.summaryFormulas,
+          summary.id,
+          metricId,
+          columnId,
+          projectId,
         );
         if (!definition) return <Box key={field.id} sx={{ minHeight: 20 }} />;
         const result = engine.calculateSummaryColumn(
@@ -388,12 +392,15 @@ export function ProjectTablePage({
           columnId,
         );
         const value = result.value.kind === "scalar" ? result.value.value : null;
-        const expression = astToBusinessExpression(
+        const baseExpression = astToBusinessExpression(
           definition.formula.ast,
           state,
           projectId,
           columnId,
         );
+        const expression = definition.projectId
+          ? `${baseExpression} (${translateUi("Công thức riêng")})`
+          : baseExpression;
         return (
           <Box
             key={field.id}
@@ -657,6 +664,47 @@ export function ProjectTablePage({
           </Button>
         }
       >
+        {!projects.length ? (
+          <Box
+            sx={{
+              minHeight: 280,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              py: 6,
+              px: 3,
+              textAlign: "center",
+            }}
+          >
+            {allProjects.length > 0 && hasActiveFilters ? (
+              <>
+                <Typography variant="h6">{t("table.emptyFilteredTitle")}</Typography>
+                <Typography color="text.secondary" sx={{ mt: 0.75, mb: 2, maxWidth: 460 }}>
+                  {t("table.emptyFilteredDesc", {
+                    year: state.selectedYear,
+                    total: allProjects.length,
+                  })}
+                </Typography>
+                <Button variant="outlined" onClick={filtering.reset}>
+                  {t("common.resetFilters")}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Typography variant="h6">
+                  {t("table.emptyYearTitle", { year: state.selectedYear })}
+                </Typography>
+                <Typography color="text.secondary" sx={{ mt: 0.75, mb: 2, maxWidth: 460 }}>
+                  {t("table.emptyYearDesc")}
+                </Typography>
+                <Button variant="contained" onClick={onManageProjects}>
+                  {t("table.openProjectManagement")}
+                </Button>
+              </>
+            )}
+          </Box>
+        ) : (
         <Table
           stickyHeader
           size="small"
@@ -787,15 +835,21 @@ export function ProjectTablePage({
                   </Typography>
                 </TableCell>
               ))}
-              {summaryColumns.map((summary) => (
-                <TableCell
-                  key={summary.id}
-                  colSpan={columnsForSummary(summary).length}
-                  align="center"
-                >
-                  {summary.label}
-                </TableCell>
-              ))}
+              {summaryColumns.map((summary) => {
+                const subCols = columnsForSummary(summary);
+                const isSingle = Boolean(summary.singleColumn && subCols.length === 1);
+                return (
+                  <TableCell
+                    key={summary.id}
+                    colSpan={isSingle ? 1 : subCols.length}
+                    rowSpan={isSingle ? 2 : 1}
+                    align="center"
+                    sx={isSingle ? { verticalAlign: "middle", minWidth: 120 } : undefined}
+                  >
+                    {summary.label}
+                  </TableCell>
+                );
+              })}
             </TableRow>
             <TableRow>
               {projectFieldColumns.flatMap((column) =>
@@ -830,13 +884,15 @@ export function ProjectTablePage({
                   </TableCell>
                 )),
               )}
-              {summaryColumns.flatMap((summary) =>
-                columnsForSummary(summary).map((column) => (
+              {summaryColumns.flatMap((summary) => {
+                const subCols = columnsForSummary(summary);
+                if (summary.singleColumn && subCols.length === 1) return [];
+                return subCols.map((column) => (
                   <TableCell key={`${summary.code}-${column.id}`} align="right">
                     {column.label}
                   </TableCell>
-                )),
-              )}
+                ));
+              })}
             </TableRow>
           </TableHead>
           <TableBody>
@@ -1059,38 +1115,6 @@ export function ProjectTablePage({
                 </TableRow>
               ));
             })}
-            {!projects.length && (
-              <TableRow>
-                <TableCell colSpan={99} sx={{ py: 8, textAlign: "center" }}>
-                  {allProjects.length > 0 && hasActiveFilters ? (
-                    <>
-                      <Typography variant="h6">{t("table.emptyFilteredTitle")}</Typography>
-                      <Typography color="text.secondary" sx={{ mb: 2 }}>
-                        {t("table.emptyFilteredDesc", {
-                          year: state.selectedYear,
-                          total: allProjects.length,
-                        })}
-                      </Typography>
-                      <Button variant="outlined" onClick={filtering.reset}>
-                        {t("common.resetFilters")}
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <Typography variant="h6">
-                        {t("table.emptyYearTitle", { year: state.selectedYear })}
-                      </Typography>
-                      <Typography color="text.secondary" sx={{ mb: 2 }}>
-                        {t("table.emptyYearDesc")}
-                      </Typography>
-                      <Button variant="contained" onClick={onManageProjects}>
-                        {t("table.openProjectManagement")}
-                      </Button>
-                    </>
-                  )}
-                </TableCell>
-              </TableRow>
-            )}
           </TableBody>
           <TableFooter
             sx={{
@@ -1180,6 +1204,7 @@ export function ProjectTablePage({
             ))}
           </TableFooter>
         </Table>
+        )}
       </TableWorkspace>
       {formulaHoverCard}
       {quickDocsProjectId &&

@@ -88,6 +88,15 @@ export function parseFormula(source: string): FormulaAst {
                 : undefined,
         };
       }
+      if (token.value.startsWith("pcol:")) {
+        const parts = token.value.replace(/^pcol:/, "").split("|");
+        if (!parts[0]) throw new Error("InvalidFormula");
+        return {
+          kind: "projectColumnReference",
+          projectColumnId: parts[0],
+          projectScope: parts[1] === "all" || parts[1] === "filtered" ? parts[1] : undefined,
+        };
+      }
       if (token.value.startsWith("metric:")) {
         const parts = token.value.replace(/^metric:/, "").split("|");
         if (!parts[0]) throw new Error("InvalidFormula");

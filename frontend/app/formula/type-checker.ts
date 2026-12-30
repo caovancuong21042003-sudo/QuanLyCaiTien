@@ -57,7 +57,12 @@ function referenceAxis(
   return undefined;
 }
 
-export function typeCheck(ast: FormulaAst, fields: ProjectFieldDefinition[]): FormulaValueType {
+export function typeCheck(
+  ast: FormulaAst,
+  fields: ProjectFieldDefinition[],
+  metricFields?: ProjectFieldDefinition[],
+  projectColumnFields?: ProjectFieldDefinition[],
+): FormulaValueType {
   // Kiểm tra kiểu trước khi tính để công thức sai không tạo ra kết quả dở dang.
   if (ast.kind === "literal") {
     if (ast.value == null) return "Null";
@@ -70,13 +75,20 @@ export function typeCheck(ast: FormulaAst, fields: ProjectFieldDefinition[]): Fo
     if (!field) throw new Error("MissingField");
     return withAxis(field.semanticType, referenceAxis(ast, field));
   }
+  if (ast.kind === "projectColumnReference") {
+    const field = (projectColumnFields ?? fields).find((item) => item.id === ast.projectColumnId);
+    if (!field) throw new Error("MissingField");
+    const axis =
+      ast.projectScope === "all" || ast.projectScope === "filtered" ? "project" : undefined;
+    return withAxis(field.semanticType, axis);
+  }
   if (ast.kind === "metricReference") {
-    const field = fields.find((item) => item.id === ast.metricId);
+    const field = (metricFields ?? fields).find((item) => item.id === ast.metricId);
     if (!field) throw new Error("MissingField");
     return withAxis(field.semanticType, referenceAxis(ast, field));
   }
   if (ast.kind === "summaryReference") {
-    const field = fields.find((item) => item.id === ast.metricId);
+    const field = (metricFields ?? fields).find((item) => item.id === ast.metricId);
     if (!field) throw new Error("MissingField");
     const axis =
       ast.summaryKind === "column" &&
@@ -91,8 +103,8 @@ export function typeCheck(ast: FormulaAst, fields: ProjectFieldDefinition[]): Fo
     return withAxis(field.semanticType, axis);
   }
   if (ast.kind === "binary") {
-    const left = typeCheck(ast.left, fields);
-    const right = typeCheck(ast.right, fields);
+    const left = typeCheck(ast.left, fields, metricFields, projectColumnFields);
+    const right = typeCheck(ast.right, fields, metricFields, projectColumnFields);
     const axis = commonAxis([left, right]);
     const leftSemantic = semanticType(left);
     const rightSemantic = semanticType(right);
@@ -112,7 +124,9 @@ export function typeCheck(ast: FormulaAst, fields: ProjectFieldDefinition[]): Fo
 
   const name = canonicalFunctionName(ast.name);
   if (!hasValidFunctionArity(name, ast.args.length)) throw new Error("InvalidFormula");
-  const argumentTypes = ast.args.map((argument) => typeCheck(argument, fields));
+  const argumentTypes = ast.args.map((argument) =>
+    typeCheck(argument, fields, metricFields, projectColumnFields),
+  );
 
   if (["SUM", "AVERAGE", "MIN", "MAX", "SUMPRODUCT"].includes(name)) {
     requireNumeric(argumentTypes);
@@ -137,10 +151,10 @@ export function typeCheck(ast: FormulaAst, fields: ProjectFieldDefinition[]): Fo
     if (!isBoolean(argumentTypes[0])) throw new Error("InvalidType");
     const axis = commonAxis(argumentTypes);
     const yesType = semanticType(argumentTypes[1]);
-    const noType = semanticType(argumentTypes[2]);
+    const noType = argumentTypes[2] ? semanticType(argumentTypes[2]) : "Null";
     return withAxis(yesType === "Null" ? noType : yesType, axis);
   }
-  if (name === "IFERROR") {
+  if (name === "IFERROR" || name === "IFBLANK") {
     const axis = commonAxis(argumentTypes);
     const resultType = argumentTypes.find((type) => semanticType(type) !== "Null") ?? "Null";
     return withAxis(semanticType(resultType), axis);

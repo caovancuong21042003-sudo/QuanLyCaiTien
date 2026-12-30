@@ -24,6 +24,7 @@ public sealed class CalculationPreviewRequest
     public string? DataVersion { get; set; }
     public CalculationQuery Context { get; set; } = new("", "", DateTime.UtcNow.Year, 1, "");
     public JsonElement Ast { get; set; }
+    public JsonElement? FormulaOptions { get; set; }
     public List<string>? FilteredProjectIds { get; set; }
 }
 [ApiController]
@@ -82,8 +83,8 @@ public sealed class CalculationsController(KkvDbContext db, ConfigurationStore c
             await snapshot.CommitAsync(ct);
             if (contexts.Any(q => q.Kind == "field" && projects.All(p => p.Id != q.ProjectId))) return NotFound();
             var engine = new FieldFormulaEngine(config, data, projects, request.FilteredProjectIds?.ToHashSet());
-            if (request.Contexts != null) return Ok(contexts.Select(q => q.Kind == "field" ? engine.Evaluate(q, request.Ast) : engine.EvaluateSummary(q, request.Ast)).ToArray());
-            return Ok(request.Context.Kind == "field" ? engine.Evaluate(request.Context, request.Ast) : engine.EvaluateSummary(request.Context, request.Ast));
+            if (request.Contexts != null) return Ok(contexts.Select(q => engine.EvaluatePreview(q, request.Ast, request.FormulaOptions)).ToArray());
+            return Ok(engine.EvaluatePreview(request.Context, request.Ast, request.FormulaOptions));
         }
         catch (ConfigurationConflictException e) { return Problem(statusCode: 409, detail: e.Message); }
         catch (SqlException e) when (e.Number is 1205 or -2) { return Problem(statusCode: 409, detail: "Dữ liệu đang được cập nhật đồng thời. Hãy thử lại."); }

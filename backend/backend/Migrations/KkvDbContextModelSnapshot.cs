@@ -408,6 +408,39 @@ namespace backend.Migrations
                     b.ToTable("LayoutRow");
                 });
 
+            modelBuilder.Entity("backend.Models.LocalizedText", b =>
+                {
+                    b.Property<string>("EntityType")
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("EntityId")
+                        .HasMaxLength(120)
+                        .HasColumnType("nvarchar(120)");
+
+                    b.Property<string>("Property")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("Language")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Value")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.HasKey("EntityType", "EntityId", "Property", "Language");
+
+                    b.HasIndex("Language");
+
+                    b.ToTable("LocalizedTexts", (string)null);
+                });
+
             modelBuilder.Entity("backend.Models.MonthlyColumn", b =>
                 {
                     b.Property<string>("Id")
@@ -946,6 +979,9 @@ namespace backend.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<bool>("SingleColumn")
+                        .HasColumnType("bit");
+
                     b.Property<double>("SortOrder")
                         .HasColumnType("float");
 
@@ -976,6 +1012,10 @@ namespace backend.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<string>("ProjectId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
                     b.Property<string>("SummaryId")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -992,11 +1032,15 @@ namespace backend.Migrations
 
                     b.HasIndex("MetricId");
 
-                    b.HasIndex("TargetKind", "SummaryId", "MetricId", "ColumnId")
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("TargetKind", "SummaryId", "MetricId", "ColumnId", "ProjectId")
                         .IsUnique();
 
                     b.ToTable("SummaryFormulas", null, t =>
                         {
+                            t.HasCheckConstraint("CK_SummaryFormula_ProjectScope", "[ProjectId] IS NULL OR [TargetKind] = 'column'");
+
                             t.HasCheckConstraint("CK_SummaryFormula_Target", "[TargetKind] IN ('row','column')");
                         });
                 });
@@ -1501,6 +1545,11 @@ namespace backend.Migrations
                         .HasForeignKey("MetricId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
+
+                    b.HasOne("backend.Models.Project", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.NoAction);
                 });
 
             modelBuilder.Entity("backend.Models.SummaryProjectColumn", b =>

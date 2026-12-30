@@ -160,9 +160,9 @@ export function AppShell() {
         >
           K
         </Avatar>
-        <Box>
-          <Typography sx={{ fontWeight: 800 }}>{t("app.brandTitle")}</Typography>
-          <Typography variant="caption" color="text.secondary">
+        <Box sx={{ minWidth: 0 }}>
+          <Typography sx={{ fontWeight: 800, lineHeight: 1.25 }}>{t("app.brandTitle")}</Typography>
+          <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
             {t("app.brandSubtitle")}
           </Typography>
         </Box>
@@ -254,20 +254,6 @@ export function AppShell() {
         >
           {t("app.reloadData")}
         </Button>
-        <Divider sx={{ my: 1.5 }} />
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-          <Avatar sx={{ width: 32, height: 32, bgcolor: "secondary.main", fontSize: 13 }}>
-            CV
-          </Avatar>
-          <Box sx={{ minWidth: 0 }}>
-            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-              {t("app.currentUser")}
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              {t("app.serverStorageNote")}
-            </Typography>
-          </Box>
-        </Stack>
       </Box>
     </Stack>
   );

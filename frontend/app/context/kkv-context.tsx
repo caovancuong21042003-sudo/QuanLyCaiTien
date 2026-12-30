@@ -289,8 +289,12 @@ export function useKkv() {
       [store, key],
     ),
     previews: useCallback(
-      (ast: unknown, contexts: unknown[], signal: AbortSignal) =>
-        store.previews(scope, ast, contexts, signal),
+      (
+        ast: unknown,
+        contexts: unknown[],
+        signal: AbortSignal,
+        formulaOptions?: Record<string, unknown>,
+      ) => store.previews(scope, ast, contexts, signal, formulaOptions),
       [store, key],
     ),
   };

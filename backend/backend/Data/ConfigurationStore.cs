@@ -28,7 +28,7 @@ public sealed class ConfigurationStore(KkvDbContext db)
             MonthlySummaryMetrics = await db.SummaryMetrics.AsNoTracking().OrderBy(x => x.SortOrder).ToListAsync(ct),
             SummaryColumns = await db.SummaryColumns.AsNoTracking().OrderBy(x => x.SortOrder).ToListAsync(ct),
             SummaryRows = await db.SummaryRows.AsNoTracking().OrderBy(x => x.SortOrder).ToListAsync(ct),
-            SummaryFormulas = await db.SummaryFormulas.AsNoTracking().OrderBy(x => x.Id).ToListAsync(ct),
+            SummaryFormulas = await db.SummaryFormulas.AsNoTracking().Where(x => projectIds == null || x.ProjectId == null || projectIds.Contains(x.ProjectId)).OrderBy(x => x.Id).ToListAsync(ct),
             MonthlyColumns = await db.MonthlyColumns.AsNoTracking().OrderBy(x => x.SortOrder).ToListAsync(ct),
             FieldDefinitions = await db.FieldDefinitions.AsNoTracking().Where(x => projectIds == null || x.OwnerId == null || projectIds.Contains(x.OwnerId)).OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync(ct),
             ProjectFieldTemplates = await db.FieldTemplates.AsNoTracking().AsSplitQuery()
@@ -253,6 +253,8 @@ public sealed class ConfigurationStore(KkvDbContext db)
         var templates = document.ProjectFieldTemplates.Select(x => x.Id).ToHashSet();
         var projects = await db.Projects.IgnoreQueryFilters().AsNoTracking().ToListAsync(ct);
         var projectIds = projects.Select(x => x.Id).ToHashSet();
+        Require(document.SummaryFormulas.All(f => f.ProjectId == null || projectIds.Contains(f.ProjectId)),
+            "Công thức tổng hợp riêng tham chiếu dự án không tồn tại.");
         Require(projects.All(x => x.DeletedAt != null || x.TemplateId == null || templates.Contains(x.TemplateId)),
             "Không thể xóa mẫu đang được dự án sử dụng.");
         var oldFields = await db.FieldDefinitions.AsNoTracking().ToDictionaryAsync(x => x.Id, ct);
@@ -278,13 +280,18 @@ public sealed class ConfigurationStore(KkvDbContext db)
                 Require(ast.TryGetProperty("args", out var args) && args.ValueKind == System.Text.Json.JsonValueKind.Array, "Hàm thiếu danh sách đối số.");
                 foreach (var argument in ast.GetProperty("args").EnumerateArray()) CheckAst(argument, ownerId);
             }
-            else Require(kind is "literal" or "metricReference" or "summaryReference", "Loại biểu thức không hợp lệ.");
+            else Require(kind is "literal" or "metricReference" or "summaryReference" or "projectColumnReference", "Loại biểu thức không hợp lệ.");
         }
         void CheckFormula(System.Text.Json.JsonElement? formula, string? ownerId)
         {
             if (formula == null || formula.Value.ValueKind == System.Text.Json.JsonValueKind.Null) return;
             Require(formula.Value.ValueKind == System.Text.Json.JsonValueKind.Object && formula.Value.TryGetProperty("ast", out _), "Công thức thiếu AST.");
             CheckAst(formula.Value.GetProperty("ast"), ownerId);
+        }
+        foreach (var summaryFormula in document.SummaryFormulas)
+        {
+            if (summaryFormula.ProjectId != null)
+                CheckFormula(summaryFormula.Formula, summaryFormula.ProjectId);
         }
         foreach (var field in fields.Values)
         {

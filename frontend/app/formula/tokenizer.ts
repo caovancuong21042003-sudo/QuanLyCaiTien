@@ -34,8 +34,14 @@ export function tokenize(source: string): Token[] {
     if (/\d|\./.test(character)) {
       const match = source.slice(index).match(/^\d*\.?\d+/);
       if (!match) throw new Error("InvalidFormula");
-      tokens.push({ type: "number", value: match[0] });
       index += match[0].length;
+      if (source[index] === "%") {
+        // Hỗ trợ trực tiếp số phần trăm như 15% = 0.15, 2.5% = 0.025
+        tokens.push({ type: "number", value: String(Number(match[0]) / 100) });
+        index += 1;
+      } else {
+        tokens.push({ type: "number", value: match[0] });
+      }
       continue;
     }
     if (character === '"') {
@@ -51,7 +57,7 @@ export function tokenize(source: string): Token[] {
       const nextCharacter = source.slice(index + value.length).trimStart()[0];
       const prev = tokens[tokens.length - 1];
       const afterOperand =
-        prev != null && ["number", "string", "reference", "rparen"].includes(prev.type);
+        prev != null && ["number", "string", "reference", "rightParen"].includes(prev.type);
       const isLogicalOperator =
         ["AND", "OR"].includes(value.toUpperCase()) && (afterOperand || nextCharacter !== "(");
       tokens.push({
@@ -69,6 +75,22 @@ export function tokenize(source: string): Token[] {
     }
     if ("+-*/^><=".includes(character)) {
       tokens.push({ type: "operator", value: character });
+      index += 1;
+      continue;
+    }
+    // Hỗ trợ các ký hiệu toán tử Unicode thường gặp khi dán từ bên ngoài: × ÷ − –
+    if (character === "×") {
+      tokens.push({ type: "operator", value: "*" });
+      index += 1;
+      continue;
+    }
+    if (character === "÷") {
+      tokens.push({ type: "operator", value: "/" });
+      index += 1;
+      continue;
+    }
+    if (character === "−" || character === "–") {
+      tokens.push({ type: "operator", value: "-" });
       index += 1;
       continue;
     }

@@ -303,7 +303,12 @@ export const FormulaExpressionEditor = forwardRef<
           const quoteCount = (textBefore.match(/"/g) ?? []).length;
           const match = quoteCount % 2 === 0 ? textBefore.match(/([A-Za-z_][A-Za-z0-9_]*)$/) : null;
           const functionName = match?.[1].toUpperCase();
-          if (functionName && functionNames.has(functionName)) {
+          const beforeWord = match ? textBefore.slice(0, textBefore.length - match[1].length).trimEnd() : "";
+          const isInfixLogical =
+            (functionName === "AND" || functionName === "OR") &&
+            beforeWord.length > 0 &&
+            !/[(,+\-*/^=<>!]$/.test(beforeWord);
+          if (functionName && functionNames.has(functionName) && !isInfixLogical) {
             const start = from - match![1].length;
             let transaction = view.state.tr.insertText(`${functionName}()`, start, from);
             transaction = transaction.setSelection(
@@ -316,14 +321,17 @@ export const FormulaExpressionEditor = forwardRef<
 
         if (event.key === "(") {
           // Hoạt động giống code editor: tạo cặp ngoặc rỗng hoặc bọc phần đang được chọn.
+          const maxPos = Math.max(1, view.state.doc.content.size - 1);
+          const safeFrom = Math.max(1, Math.min(from, maxPos));
+          const safeTo = Math.max(safeFrom, Math.min(to, maxPos));
           let transaction = view.state.tr;
           if (empty) {
-            transaction = transaction.insertText("()", from, to);
-            transaction = transaction.setSelection(TextSelection.create(transaction.doc, from + 1));
+            transaction = transaction.insertText("()", safeFrom, safeTo);
+            transaction = transaction.setSelection(TextSelection.create(transaction.doc, safeFrom + 1));
           } else {
-            transaction = transaction.insertText(")", to).insertText("(", from);
+            transaction = transaction.insertText(")", safeTo).insertText("(", safeFrom);
             transaction = transaction.setSelection(
-              TextSelection.create(transaction.doc, from + 1, to + 1),
+              TextSelection.create(transaction.doc, safeFrom + 1, safeTo + 1),
             );
           }
           view.dispatch(transaction.scrollIntoView());
@@ -393,22 +401,25 @@ export const FormulaExpressionEditor = forwardRef<
       insertFunction(name) {
         if (!editor) return;
         const { from, to, empty } = editor.state.selection;
+        const maxPos = Math.max(1, editor.state.doc.content.size - 1);
+        const safeFrom = Math.max(1, Math.min(from, maxPos));
+        const safeTo = Math.max(safeFrom, Math.min(to, maxPos));
         const opening = `${name}(`;
         let transaction = editor.state.tr;
         // Nếu có vùng chọn thì nút hàm sẽ bọc vùng đó; nếu không, con trỏ nằm giữa `name()`.
         if (empty) {
-          transaction = transaction.insertText(`${opening})`, from, to);
+          transaction = transaction.insertText(`${opening})`, safeFrom, safeTo);
           transaction = transaction.setSelection(
-            TextSelection.create(transaction.doc, from + opening.length),
+            TextSelection.create(transaction.doc, safeFrom + opening.length),
           );
         } else {
-          transaction = transaction.insertText(")", to).insertText(opening, from);
+          transaction = transaction.insertText(")", safeTo).insertText(opening, safeFrom);
           transaction = transaction.setSelection(
-            TextSelection.create(transaction.doc, from + opening.length, to + opening.length),
+            TextSelection.create(transaction.doc, safeFrom + opening.length, safeTo + opening.length),
           );
         }
         editor.view.dispatch(transaction.scrollIntoView());
-        editor.commands.focus();
+        editor.view.focus();
       },
       appendClosingParentheses(count) {
         if (!editor || count <= 0) return;
@@ -421,6 +432,26 @@ export const FormulaExpressionEditor = forwardRef<
     }),
     [editor],
   );
+
+  const insertParenthesesPair = () => {
+    if (!editor) return;
+    const { from, to, empty } = editor.state.selection;
+    const maxPos = Math.max(1, editor.state.doc.content.size - 1);
+    const safeFrom = Math.max(1, Math.min(from, maxPos));
+    const safeTo = Math.max(safeFrom, Math.min(to, maxPos));
+    let transaction = editor.state.tr;
+    if (empty) {
+      transaction = transaction.insertText("()", safeFrom, safeTo);
+      transaction = transaction.setSelection(TextSelection.create(transaction.doc, safeFrom + 1));
+    } else {
+      transaction = transaction.insertText(")", safeTo).insertText("(", safeFrom);
+      transaction = transaction.setSelection(
+        TextSelection.create(transaction.doc, safeTo + 2),
+      );
+    }
+    editor.view.dispatch(transaction.scrollIntoView());
+    editor.view.focus();
+  };
 
   return (
     <>
@@ -445,6 +476,49 @@ export const FormulaExpressionEditor = forwardRef<
               { label: "−", insert: " - " },
               { label: "×", insert: " * " },
               { label: "÷", insert: " / " },
+            ].map((op) => (
+              <Button
+                key={op.label}
+                size="small"
+                variant="outlined"
+                color="inherit"
+                aria-label={`${translateUi("Nhấn để chèn toán tử")} ${op.label}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => editor?.chain().focus().insertContent(op.insert).run()}
+                sx={{
+                  minWidth: 30,
+                  height: 26,
+                  px: 0.75,
+                  py: 0,
+                  fontWeight: 700,
+                  bgcolor: "#FFFFFF",
+                  borderColor: "divider",
+                }}
+              >
+                {op.label}
+              </Button>
+            ))}
+            <Tooltip arrow title={translateUi("Chèn cặp ngoặc ( ) hoặc bọc vùng đang chọn")}>
+              <Button
+                size="small"
+                variant="outlined"
+                color="primary"
+                aria-label={translateUi("Chèn cặp ngoặc ( ) hoặc bọc vùng đang chọn")}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={insertParenthesesPair}
+                sx={{
+                  minWidth: 36,
+                  height: 26,
+                  px: 0.75,
+                  py: 0,
+                  fontWeight: 700,
+                  bgcolor: "#FFFFFF",
+                }}
+              >
+                ( )
+              </Button>
+            </Tooltip>
+            {[
               { label: "(", insert: "(" },
               { label: ")", insert: ")" },
             ].map((op) => (
@@ -514,19 +588,20 @@ export const FormulaExpressionEditor = forwardRef<
             cursor: "text",
             overflowX: "auto",
             "& .tiptap": {
-              minHeight: 82,
+              minHeight: 92,
               outline: 0,
               fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace",
               fontSize: "1rem",
-              lineHeight: 2.25,
+              lineHeight: 2.7,
             },
             "& .tiptap p": { m: 0 },
             "& .formula-reference": {
               display: "inline-block",
               maxWidth: "100%",
-              px: 1,
-              py: 0.1,
-              mx: 0.25,
+              px: 1.15,
+              py: 0.35,
+              mx: 0.35,
+              my: 0.35,
               border: 1,
               borderColor: "primary.main",
               borderRadius: 5,
@@ -534,6 +609,7 @@ export const FormulaExpressionEditor = forwardRef<
               color: "primary.dark",
               fontFamily: "Inter, sans-serif",
               fontWeight: 650,
+              lineHeight: 1.4,
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",

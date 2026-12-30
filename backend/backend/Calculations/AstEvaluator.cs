@@ -44,7 +44,7 @@ public sealed class AstEvaluator(Func<JsonElement, CalculationResult> resolve)
             var value = Raw(ast.GetProperty("value"));
             return Result(Scalar(value), value is bool ? "Boolean" : value is string ? "Text" : "Number");
         }
-        if (kind is "fieldReference" or "metricReference" or "summaryReference") return resolve(ast);
+        if (kind is "fieldReference" or "metricReference" or "summaryReference" or "projectColumnReference") return resolve(ast);
         if (kind == "binary")
         {
             var op = ast.GetProperty("operator").GetString()!;
@@ -60,6 +60,8 @@ public sealed class AstEvaluator(Func<JsonElement, CalculationResult> resolve)
             var value = Map(inputs, items =>
             {
                 var arithmetic = new[] { "+", "-", "*", "/", "^" }.Contains(op);
+                // Chia cho ô trống (chưa nhập) tự trả về trống (null) thay vì ép thành 0 gây lỗi #DIV/0!
+                if (op == "/" && items[1] == null) return null;
                 var a = items[0] ?? (arithmetic ? 0d : null); var b = items[1] ?? (arithmetic ? 0d : null);
                 if (a == null || b == null) return null;
                 if (arithmetic)
@@ -85,14 +87,38 @@ public sealed class AstEvaluator(Func<JsonElement, CalculationResult> resolve)
         var name = ast.GetProperty("name").GetString()!.ToUpperInvariant();
         if (name == "AVG") name = "AVERAGE";
         var arguments = ast.GetProperty("args").EnumerateArray().ToList();
-        var exact = name switch { "ROUND" or "ROUNDUP" or "ROUNDDOWN" or "IFERROR" => 2, "IF" => 3, "ABS" or "NOT" or "ISBLANK" or "ISNUMBER" or "ISTEXT" or "LAST" or "CUMSUM" => 1, _ => 0 };
-        if (arguments.Count == 0 || exact > 0 && exact != arguments.Count) return Error("InvalidFormula");
+        var exact = name switch { "IFERROR" or "IFBLANK" => 2, "ABS" or "NOT" or "ISBLANK" or "ISNUMBER" or "ISTEXT" or "LAST" or "CUMSUM" => 1, _ => 0 };
+        var validArity = name switch
+        {
+            "IF" => arguments.Count is 2 or 3,
+            "ROUND" or "ROUNDUP" or "ROUNDDOWN" => arguments.Count is 1 or 2,
+            _ => arguments.Count > 0 && (exact == 0 || exact == arguments.Count),
+        };
+        if (!validArity) return Error("InvalidFormula");
         if (name == "IFERROR")
         {
             var primary = Eval(arguments[0]);
             if (primary.State != "Error") return primary;
             var fallback = Eval(arguments[1]);
             return fallback.State == "Error" ? fallback : fallback with { State = "ErrorFallback", OriginalError = primary.ErrorCode, UsedFallback = true, Trace = primary.Trace.Concat(fallback.Trace).ToList() };
+        }
+        if (name == "IFBLANK")
+        {
+            var primary = Eval(arguments[0]);
+            if (primary.State == "Error") return primary;
+            if (primary.Value.Kind == "scalar")
+            {
+                var isEmpty = primary.Value.Value == null || primary.Value.Value is string s && s.Length == 0;
+                if (!isEmpty) return primary;
+                var fallback = Eval(arguments[1]);
+                return fallback with { Trace = primary.Trace.Concat(fallback.Trace).ToList() };
+            }
+            var fallbackSeries = Eval(arguments[1]);
+            if (fallbackSeries.State == "Error") return fallbackSeries;
+            var blankInputs = new List<RuntimeValue> { primary.Value, fallbackSeries.Value };
+            if (Axes(blankInputs).Length > 1) return Error("IncompatibleSeriesAxis", primary.Trace.Concat(fallbackSeries.Trace).ToList());
+            var blankMapped = Map(blankInputs, items => items[0] == null || items[0] is string s && s.Length == 0 ? items[1] : items[0]);
+            return Result(blankMapped, primary.SemanticType == "Null" ? fallbackSeries.SemanticType : primary.SemanticType, primary.Trace.Concat(fallbackSeries.Trace).ToList());
         }
         var args = new List<CalculationResult>();
         if (name == "IF")
@@ -101,8 +127,14 @@ public sealed class AstEvaluator(Func<JsonElement, CalculationResult> resolve)
             if (condition.State == "Error") return condition;
             if (condition.Value.Kind == "scalar")
             {
-                if (condition.Value.Value == null) return Result(Scalar(null), "Number", condition.Trace);
-                var selected = Eval(arguments[Truth(condition.Value.Value) ? 1 : 2]);
+                // Coi điều kiện trống (null) là false để IF([Thực tế] > 0, [Thực tế], [Kế hoạch]) hoạt động tự nhiên.
+                CalculationResult selected;
+                if (Truth(condition.Value.Value))
+                    selected = Eval(arguments[1]);
+                else if (arguments.Count >= 3)
+                    selected = Eval(arguments[2]);
+                else
+                    selected = Result(Scalar(null), "Null");
                 return selected with { Trace = condition.Trace.Concat(selected.Trace).ToList(), UsedFallback = condition.UsedFallback || selected.UsedFallback, OriginalError = selected.OriginalError ?? condition.OriginalError, State = condition.State == "ErrorFallback" && selected.State != "Error" ? "ErrorFallback" : selected.State };
             }
             args.Add(condition); args.AddRange(arguments.Skip(1).Select(Eval));
@@ -144,7 +176,7 @@ public sealed class AstEvaluator(Func<JsonElement, CalculationResult> resolve)
         if (Axes(values).Length > 1) return Error("IncompatibleSeriesAxis", traces);
         var mapped = Map(values, items =>
         {
-            if (name == "IF") return items[0] == null ? null : Truth(items[0]) ? items[1] : items[2];
+            if (name == "IF") return Truth(items[0]) ? items[1] : (items.Count > 2 ? items[2] : null);
             if (name == "AND") return items.All(Truth);
             if (name == "OR") return items.Any(Truth);
             if (name == "NOT") return !Truth(items[0]);
@@ -160,7 +192,7 @@ public sealed class AstEvaluator(Func<JsonElement, CalculationResult> resolve)
         });
         if (Flatten([mapped]).OfType<double>().Any(x => !double.IsFinite(x))) return Error("InvalidType", traces);
         var resultType = name == "IF"
-            ? (args[1].SemanticType == "Null" ? args[2].SemanticType : args[1].SemanticType)
+            ? (args[1].SemanticType == "Null" ? (args.Count > 2 ? args[2].SemanticType : "Null") : args[1].SemanticType)
             : new[] { "AND", "OR", "NOT", "ISBLANK", "ISNUMBER", "ISTEXT" }.Contains(name) ? "Boolean" : args[0].SemanticType;
         return Result(mapped, resultType, traces);
     }

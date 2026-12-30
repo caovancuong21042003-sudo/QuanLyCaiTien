@@ -107,7 +107,8 @@ internal sealed class ExcelFormulaCompiler
         CalculationQuery context,
         JsonElement ast,
         string currentSheet,
-        JsonElement? errorPolicy = null)
+        JsonElement? errorPolicy = null,
+        string? onError = null)
     {
         try
         {
@@ -132,7 +133,11 @@ internal sealed class ExcelFormulaCompiler
                 return null;
             }
 
-            if (errorPolicy is { ValueKind: JsonValueKind.Object } policy &&
+            if (onError == "null")
+                expr = $"IFERROR({expr},\"\")";
+            else if (onError == "zero")
+                expr = $"IFERROR({expr},0)";
+            else if (errorPolicy is { ValueKind: JsonValueKind.Object } policy &&
                 policy.TryGetProperty("useDefaultValue", out var use) &&
                 use.ValueKind == JsonValueKind.True)
             {
@@ -207,6 +212,23 @@ internal sealed class ExcelFormulaCompiler
             }
             return;
         }
+        if (kind == "projectColumnReference")
+        {
+            var colId = Text(ast, "projectColumnId") ?? "";
+            var scope = Text(ast, "projectScope");
+            IEnumerable<Project> targets = scope is "all" or "filtered"
+                ? ScopedProjects(q.Year, scope)
+                : allYearProjects.Where(p => p.Id == q.ProjectId);
+            foreach (var project in targets)
+            {
+                var mapped = MappedProjectField(project, colId);
+                if (mapped == null) continue;
+                var key = ExcelCellRegistry.ProjectFieldKey(project.Id, mapped.Id);
+                if (!registry.Contains(key) && seen.Add(key))
+                    missing.Add(new("project", project.Id, mapped.Id, null, null));
+            }
+            return;
+        }
         if (kind == "metricReference")
         {
             if (q.Kind == "summaryIntersection") return;
@@ -252,6 +274,7 @@ internal sealed class ExcelFormulaCompiler
                 : new ScalarValue(FormatLiteral(raw), 100);
         }
         if (kind == "fieldReference") return CompileFieldRef(q, ast, currentSheet);
+        if (kind == "projectColumnReference") return CompileProjectColumnRef(q, ast, currentSheet);
         if (kind == "metricReference") return CompileMetricRef(q, ast, currentSheet);
         if (kind == "summaryReference") return CompileSummaryRef(q, ast, currentSheet);
         if (kind == "binary") return CompileBinary(q, ast, currentSheet, preferSubtotal, depth);
@@ -340,6 +363,53 @@ internal sealed class ExcelFormulaCompiler
             list.Add(($"m:{m}", sv));
         }
         return new SeriesValue("month", list);
+    }
+
+    private FieldDefinition? MappedProjectField(Project project, string projectColumnId)
+    {
+        var template = config.ProjectFieldTemplates.Find(t => t.Id == project.TemplateId);
+        foreach (var field in config.FieldDefinitions)
+        {
+            if (field.DeletedAt != null || field.Scope != "project") continue;
+            if (field.OwnerType == "project" && field.OwnerId != project.Id) continue;
+            var cfg = config.ProjectFieldConfigs.Find(x => x.ProjectId == project.Id && x.FieldId == field.Id);
+            var tpl = template?.ProjectFields.Find(x => x.FieldId == field.Id);
+            var visible = cfg?.Visible ?? tpl?.Visible ?? (field.OwnerType == "project");
+            if (!visible) continue;
+            var mappedCol = cfg is { HasSummaryOverride: true }
+                ? cfg.SummaryProjectColumnId
+                : tpl?.SummaryProjectColumnId;
+            if (mappedCol == projectColumnId) return field;
+        }
+        return null;
+    }
+
+    private CompiledValue? CompileProjectColumnRef(CalculationQuery q, JsonElement ast, string currentSheet)
+    {
+        var colId = Text(ast, "projectColumnId") ?? "";
+        var scope = Text(ast, "projectScope");
+        ScalarValue? ForProject(Project project)
+        {
+            var mapped = MappedProjectField(project, colId);
+            if (mapped == null) return new ScalarValue("\"\"", 100, IsNull: true);
+            var key = ExcelCellRegistry.ProjectFieldKey(project.Id, mapped.Id);
+            return registry.TryGet(key, out var cell)
+                ? new ScalarValue(cell.FormatFor(currentSheet), 100, PureCell: cell)
+                : null;
+        }
+        if (scope is "all" or "filtered")
+        {
+            var items = new List<(string Key, ScalarValue Value)>();
+            foreach (var p in ScopedProjects(q.Year, scope))
+            {
+                var sv = ForProject(p);
+                if (sv == null) return null;
+                if (!sv.IsNull) items.Add(($"p:{p.Id}", sv));
+            }
+            return new SeriesValue("project", items);
+        }
+        var current = allYearProjects.Find(p => p.Id == q.ProjectId);
+        return current == null ? new ScalarValue("\"\"", 100, IsNull: true) : ForProject(current);
     }
 
     private CompiledValue? CompileMetricRef(CalculationQuery q, JsonElement ast, string currentSheet)
@@ -496,6 +566,15 @@ internal sealed class ExcelFormulaCompiler
         var excelOp = op == "!=" ? "<>" : op;
         var prec = BinaryPrecedence(excelOp);
         var isArithmetic = excelOp is "+" or "-" or "*" or "/" or "^";
+        if (excelOp == "/")
+        {
+            if (right.IsNull) return new ScalarValue("\"\"", 100, IsNull: true);
+            var numExpr = left.IsNull ? "0" : Wrap(left, prec, isRightOperand: false, excelOp);
+            var denExpr = Wrap(right, prec, isRightOperand: true, excelOp);
+            if (right.PureCell != null)
+                return new ScalarValue($"IF({right.Expr}=\"\",\"\",{numExpr}/{denExpr})", 100);
+            return new ScalarValue($"{numExpr}/{denExpr}", prec);
+        }
         var lExpr = left.IsNull && isArithmetic ? "0" : Wrap(left, prec, isRightOperand: false, excelOp);
         var rExpr = right.IsNull && isArithmetic ? "0" : Wrap(right, prec, isRightOperand: true, excelOp);
         return new ScalarValue($"{lExpr}{excelOp}{rExpr}", prec);
@@ -615,8 +694,37 @@ internal sealed class ExcelFormulaCompiler
             return new SeriesValue("month", output);
         }
 
-        if (name is "IF" or "IFERROR" or "AND" or "OR" or "NOT" or "ISBLANK" or "ISNUMBER" or "ISTEXT"
-            or "ROUND" or "ROUNDUP" or "ROUNDDOWN" or "ABS")
+        if (name == "IFBLANK")
+        {
+            return MapValues(compiledArgs, items =>
+            {
+                if (items.Count < 2) return new ScalarValue("\"\"", 100, IsNull: true);
+                if (items[0].IsNull) return items[1];
+                return new ScalarValue($"IF({items[0].Expr}=\"\",{items[1].Expr},{items[0].Expr})", 100);
+            });
+        }
+
+        if (name == "IF")
+        {
+            return MapValues(compiledArgs, items =>
+            {
+                var argList = items.Select(i => i.Expr).ToList();
+                if (argList.Count == 2) argList.Add("\"\"");
+                return new ScalarValue($"IF({string.Join(",", argList)})", 100);
+            });
+        }
+
+        if (name is "ROUND" or "ROUNDUP" or "ROUNDDOWN")
+        {
+            return MapValues(compiledArgs, items =>
+            {
+                var argList = items.Select(i => i.Expr).ToList();
+                if (argList.Count == 1) argList.Add("0");
+                return new ScalarValue($"{name}({string.Join(",", argList)})", 100);
+            });
+        }
+
+        if (name is "IFERROR" or "AND" or "OR" or "NOT" or "ISBLANK" or "ISNUMBER" or "ISTEXT" or "ABS")
         {
             return MapValues(compiledArgs, items =>
                 new ScalarValue($"{name}({string.Join(",", items.Select(i => i.Expr))})", 100));
@@ -657,7 +765,10 @@ internal sealed class ExcelFormulaCompiler
     private static string BuildAggregateExpression(string aggregateName, List<ScalarValue> items)
     {
         if (items.Count <= MaxSubtotalArgs)
-            return $"{aggregateName}({string.Join(",", items.Select(i => i.Expr))})";
+        {
+            var expr = $"{aggregateName}({string.Join(",", items.Select(i => i.Expr))})";
+            return aggregateName == "AVERAGE" ? $"IFERROR({expr},\"\")" : expr;
+        }
 
         if (aggregateName == "SUM")
         {

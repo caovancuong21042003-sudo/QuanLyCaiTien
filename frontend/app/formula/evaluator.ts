@@ -16,7 +16,7 @@ export interface EvaluationContext {
   resolve(
     reference: Extract<
       FormulaAst,
-      { kind: "fieldReference" | "metricReference" | "summaryReference" }
+      { kind: "fieldReference" | "metricReference" | "summaryReference" | "projectColumnReference" }
     >,
   ): CalculationResult;
 }
@@ -107,6 +107,8 @@ function evaluateBinaryValue(
   right: unknown,
 ): { value: unknown; error?: "InvalidType" | "DivideByZero" } {
   const arithmetic = ["+", "-", "*", "/", "^"].includes(operator);
+  // Phép chia cho ô trống (chưa nhập) tự trả về trống (null) thay vì ép thành 0 gây lỗi #DIV/0!
+  if (operator === "/" && right == null) return { value: null };
   const normalizedLeft = arithmetic && left == null ? 0 : left;
   const normalizedRight = arithmetic && right == null ? 0 : right;
   if (normalizedLeft == null || normalizedRight == null) return { value: null };
@@ -158,7 +160,8 @@ export function evaluateAst(ast: FormulaAst, context: EvaluationContext): Calcul
   if (
     ast.kind === "fieldReference" ||
     ast.kind === "metricReference" ||
-    ast.kind === "summaryReference"
+    ast.kind === "summaryReference" ||
+    ast.kind === "projectColumnReference"
   )
     return context.resolve(ast);
   if (ast.kind === "binary") {
@@ -207,14 +210,44 @@ export function evaluateAst(ast: FormulaAst, context: EvaluationContext): Calcul
     };
   }
 
+  if (name === "IFBLANK") {
+    const primary = evaluateAst(ast.args[0], context);
+    if (primary.state === "Error") return primary;
+    if (primary.value.kind === "scalar") {
+      const isEmpty = primary.value.value == null || primary.value.value === "";
+      if (!isEmpty) return primary;
+      const fallback = evaluateAst(ast.args[1], context);
+      return {
+        ...fallback,
+        trace: [...primary.trace, ...fallback.trace],
+      };
+    }
+    const fallbackSeries = evaluateAst(ast.args[1], context);
+    if (fallbackSeries.state === "Error") return fallbackSeries;
+    const blankTrace = [...primary.trace, ...fallbackSeries.trace];
+    if (hasIncompatibleSeriesAxes([primary.value, fallbackSeries.value]))
+      return errorResult("IncompatibleSeriesAxis", primary.semanticType, blankTrace);
+    const blankValue = mapValues([primary.value, fallbackSeries.value], ([a, b]) =>
+      a == null || a === "" ? b : a,
+    );
+    return valueResult(
+      blankValue,
+      primary.semanticType === "Null" ? fallbackSeries.semanticType : primary.semanticType,
+      blankTrace,
+    );
+  }
+
   let args: CalculationResult[];
   if (name === "IF") {
     const condition = evaluateAst(ast.args[0], context);
     if (condition.state === "Error") return condition;
     if (condition.value.kind === "scalar") {
-      if (condition.value.value == null)
-        return valueResult(scalar(null), "Number", condition.trace);
-      const selected = evaluateAst(condition.value.value ? ast.args[1] : ast.args[2], context);
+      // Coi điều kiện trống (null) là false để IF([Thực tế] > 0, [Thực tế], [Kế hoạch]) hoạt động tự nhiên.
+      const selected = condition.value.value
+        ? evaluateAst(ast.args[1], context)
+        : ast.args[2]
+          ? evaluateAst(ast.args[2], context)
+          : valueResult(scalar(null), "Null");
       return {
         ...selected,
         state:
@@ -277,7 +310,7 @@ export function evaluateAst(ast: FormulaAst, context: EvaluationContext): Calcul
   if (hasIncompatibleSeriesAxes(inputs))
     return errorResult("IncompatibleSeriesAxis", args[0]?.semanticType ?? "Number", trace);
   const result = mapValues(inputs, (values) => {
-    if (name === "IF") return values[0] == null ? null : values[0] ? values[1] : values[2];
+    if (name === "IF") return values[0] ? values[1] : (values[2] ?? null);
     if (name === "AND") return values.every(Boolean);
     if (name === "OR") return values.some(Boolean);
     if (name === "NOT") return !Boolean(values[0]);

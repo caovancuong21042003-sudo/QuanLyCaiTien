@@ -5,7 +5,7 @@ export const messages = {
   vi: {
     // AppShell & Navigation
     "app.brandTitle": "Quản lý KKV",
-    "app.brandSubtitle": "Kế hoạch & kết quả cải tiến",
+    "app.brandSubtitle": "Kế hoạch & kết quả KKV",
     "app.factoryName": "Nhà máy KKV",
     "app.projectsInYear": "{count} dự án trong năm đang chọn",
     "app.yearLabel": "Năm dữ liệu",
@@ -117,15 +117,15 @@ export const messages = {
     "filters.expand": "Bộ lọc mở rộng",
 
     // StructureConfigPage & Localization tab
-    "structure.title": "Cấu hình dữ liệu",
-    "structure.tabTemplates": "Mẫu cấu hình ({count})",
-    "structure.tabSummaryProjectCols": "Cột thông tin tổng hợp ({count})",
-    "structure.tabSummaryMetrics": "Chỉ tiêu bảng tổng hợp ({count})",
-    "structure.tabGroups": "Nhóm cột tổng hợp ({count})",
+    "structure.title": "Cấu hình cấu trúc",
+    "structure.tabTemplates": "Mẫu ({count})",
+    "structure.tabSummaryProjectCols": "Cột dự án ({count})",
+    "structure.tabSummaryMetrics": "Chỉ tiêu ({count})",
+    "structure.tabGroups": "Nhóm cột ({count})",
     "structure.tabMonthlyCols": "Cột tháng ({count})",
     "structure.tabCalendar": "Lịch làm việc",
     "structure.tabProjectInfo": "Thông tin dự án",
-    "structure.tabLocalization": "Ngôn ngữ (VI / 日本語)",
+    "structure.tabLocalization": "Ngôn ngữ",
 
     // LocalizationConfigTab
     "i18nTab.info":
@@ -192,6 +192,7 @@ export const messages = {
     "detail.pendingSave": "Đang chờ lưu…",
     "detail.done": "Xong",
     "detail.edit": "Chỉnh sửa",
+    "detail.tabOverview": "Tổng quan",
     "detail.tabInfo": "Thông tin dự án",
     "detail.tabMonthly": "Dữ liệu 12 tháng",
     "detail.tabCharts": "Biểu đồ",
@@ -327,15 +328,15 @@ export const messages = {
     "filters.expand": "詳細フィルター",
 
     // StructureConfigPage & Localization tab
-    "structure.title": "データ構造・項目設定",
+    "structure.title": "構造・項目設定",
     "structure.tabTemplates": "テンプレート ({count})",
-    "structure.tabSummaryProjectCols": "集計表プロジェクト列 ({count})",
-    "structure.tabSummaryMetrics": "集計対象指標 ({count})",
+    "structure.tabSummaryProjectCols": "プロジェクト列 ({count})",
+    "structure.tabSummaryMetrics": "集計指標 ({count})",
     "structure.tabGroups": "列グループ ({count})",
     "structure.tabMonthlyCols": "月次列 ({count})",
-    "structure.tabCalendar": "稼働日カレンダー",
-    "structure.tabProjectInfo": "プロジェクト基本情報",
-    "structure.tabLocalization": "言語・翻訳 (VI / 日本語)",
+    "structure.tabCalendar": "稼働日",
+    "structure.tabProjectInfo": "基本情報",
+    "structure.tabLocalization": "言語",
 
     // LocalizationConfigTab
     "i18nTab.info":
@@ -400,6 +401,7 @@ export const messages = {
     "detail.pendingSave": "保存待機中…",
     "detail.done": "完了",
     "detail.edit": "編集",
+    "detail.tabOverview": "概要",
     "detail.tabInfo": "基本情報",
     "detail.tabMonthly": "12ヶ月データ",
     "detail.tabCharts": "グラフ",

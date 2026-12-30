@@ -145,11 +145,20 @@ export function MonthlySummaryMetricsTab({
                     <Stack sx={{ minWidth: 0, flex: 1 }}>
                       <Typography sx={{ fontWeight: 750 }}>{metric.label}</Typography>
                       <Typography variant="body2" color="text.secondary">
-                        {projectCount == null
-                          ? translateUi("Chưa có số dự án ánh xạ")
-                          : translateUi(`${projectCount} dự án đang ánh xạ`)}{" "}
-                        · {semanticTypeLabel(metric.semanticType)} ·{" "}
-                        {displayModeLabel(metric.displayMode)}
+                        {[
+                          projectCount == null
+                            ? translateUi("Chưa có số dự án ánh xạ")
+                            : translateUi(`${projectCount} dự án đang ánh xạ`),
+                          semanticTypeLabel(metric.semanticType),
+                          displayModeLabel(metric.displayMode) !==
+                          semanticTypeLabel(metric.semanticType)
+                            ? displayModeLabel(metric.displayMode)
+                            : null,
+                          metric.prefix ? `${translateUi("Tiền tố")}: ${metric.prefix}` : null,
+                          metric.suffix || null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </Typography>
                     </Stack>
                     <Tooltip title={translateUi("Ánh xạ, công thức và biểu đồ đã lưu vẫn dùng chỉ tiêu này.")}>

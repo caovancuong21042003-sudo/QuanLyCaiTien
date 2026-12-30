@@ -15,6 +15,7 @@ export function MonthlyFormulaPreview({
   month,
   field,
   onMonth,
+  formulaOptions,
 }: {
   ast?: FormulaAst | null;
   context: Omit<CalculationQuery, "month">;
@@ -22,11 +23,13 @@ export function MonthlyFormulaPreview({
   month: number;
   field: ProjectFieldDefinition;
   onMonth: (month: number) => void;
+  formulaOptions?: Record<string, unknown>;
 }) {
   useI18n();
   const { results, loading, error } = useBackendPreview(
     ast,
     months.map((item) => ({ ...context, month: item })),
+    formulaOptions,
   );
   if (!ast || !context.projectId || !months.length) return null;
   return (

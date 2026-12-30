@@ -1627,4 +1627,113 @@ describe("Formula Engine", () => {
       scalarValue(engine.evaluate("project-1", definition.formula.ast, DEMO_YEAR, 12, "actual")),
     ).toBeCloseTo(expected);
   });
+
+  it("đơn giản hóa công thức: chia cho trống, %, toán tử Unicode, AND sau ngoặc, IF(null)/2 tham số, IFBLANK, ROUND 1 tham số", () => {
+    const evalExpr = (expr: string) =>
+      evaluateAst(parseFormula(expr), { resolve: () => valueResult(scalar(null)) });
+
+    // #1 Chia cho ô trống (NULL) trả về trống thay vì DivideByZero (chia cho 0 tường minh vẫn báo lỗi)
+    expect(evalExpr("100 / NULL").state).toBe("Null");
+    expect(scalarValue(evalExpr("100 / NULL"))).toBeNull();
+    expect(evalExpr("100 / 0").errorCode).toBe("DivideByZero");
+
+    // #6 IF coi điều kiện trống là false + hỗ trợ 2 tham số + IFBLANK
+    expect(scalarValue(evalExpr("IF(NULL, 10, 20)"))).toBe(20);
+    expect(scalarValue(evalExpr("IF(NULL > 0, 10, 20)"))).toBe(20);
+    expect(scalarValue(evalExpr("IF(TRUE, 99)"))).toBe(99);
+    expect(scalarValue(evalExpr("IF(FALSE, 99)"))).toBeNull();
+    expect(scalarValue(evalExpr("IFBLANK(NULL, 42)"))).toBe(42);
+    expect(scalarValue(evalExpr("IFBLANK(7, 42)"))).toBe(7);
+
+    // #7 Phần trăm (15%) & toán tử Unicode (× ÷ −)
+    expect(scalarValue(evalExpr("100 * 15%"))).toBeCloseTo(15);
+    expect(scalarValue(evalExpr("10 × 2 − 6 ÷ 3"))).toBe(18);
+
+    // #8 ROUND / ROUNDUP / ROUNDDOWN 1 tham số (mặc định 0 chữ số)
+    expect(scalarValue(evalExpr("ROUND(3.6)"))).toBe(4);
+    expect(scalarValue(evalExpr("ROUNDUP(3.1)"))).toBe(4);
+    expect(scalarValue(evalExpr("ROUNDDOWN(3.9)"))).toBe(3);
+
+    // #10 AND / OR ngay sau dấu ngoặc đóng )
+    expect(scalarValue(evalExpr("(10 > 0) AND (5 > 0)"))).toBe(true);
+    expect(scalarValue(evalExpr("(10 < 0) OR (5 > 0)"))).toBe(true);
+  });
+
+  it("tùy chọn công thức onlyFromStartMonth, blankWhenInputsEmpty và onError hoạt động chính xác", () => {
+    const state = createSeedState();
+    const project = state.projects[0];
+    project.startMonth = 4;
+    const customMonthlyId = "test-smart-monthly";
+    const inputMonthlyId = "test-smart-input";
+    state.fieldDefinitions.push(
+      {
+        id: inputMonthlyId,
+        code: inputMonthlyId,
+        label: "Đầu vào test",
+        scope: "monthly",
+        ownerType: "project",
+        ownerId: project.id,
+        columnType: "standalone",
+        semanticType: "Number",
+        displayMode: "number",
+        inputMode: "manual",
+        rowIndex: 9,
+        sortOrder: 90,
+      },
+      {
+        id: customMonthlyId,
+        code: customMonthlyId,
+        label: "Công thức test",
+        scope: "monthly",
+        ownerType: "project",
+        ownerId: project.id,
+        columnType: "standalone",
+        semanticType: "Number",
+        displayMode: "number",
+        inputMode: "formula",
+        rowIndex: 10,
+        sortOrder: 91,
+        columnFormulas: [
+          {
+            id: "f-smart",
+            columnId: "actual",
+            ast: parseFormula(`[ref:${inputMonthlyId}|actual|current] * 10`),
+            internalExpression: `[ref:${inputMonthlyId}|actual|current] * 10`,
+            businessExpression: "[Đầu vào test] × 10",
+            onlyFromStartMonth: true,
+            blankWhenInputsEmpty: true,
+          },
+        ],
+      },
+    );
+    state.monthlyValues.push(
+      { projectId: project.id, year: project.year, fieldId: inputMonthlyId, month: 2, columnId: "actual", value: 5 },
+      { projectId: project.id, year: project.year, fieldId: inputMonthlyId, month: 4, columnId: "actual", value: 5 },
+    );
+
+    const engine = new FormulaEngine(state);
+    // Tháng 2 < startMonth (4) => để trống dù có nhập đầu vào
+    expect(scalarValue(engine.calculate(project.id, customMonthlyId, project.year, 2, "actual"))).toBeNull();
+    // Tháng 4 >= startMonth và có đầu vào => 50
+    expect(scalarValue(engine.calculate(project.id, customMonthlyId, project.year, 4, "actual"))).toBe(50);
+    // Tháng 5 >= startMonth nhưng đầu vào trống + blankWhenInputsEmpty => để trống thay vì 0 giả
+    expect(scalarValue(engine.calculate(project.id, customMonthlyId, project.year, 5, "actual"))).toBeNull();
+
+    // onError: "zero" bắt lỗi chia cho 0 tường minh
+    const fDef = state.fieldDefinitions.find((f) => f.id === customMonthlyId)!;
+    fDef.columnFormulas = [
+      {
+        id: "f-div0",
+        columnId: "actual",
+        ast: parseFormula("10 / 0"),
+        internalExpression: "10 / 0",
+        businessExpression: "10 ÷ 0",
+        onError: "zero",
+      },
+    ];
+    const engine2 = new FormulaEngine(state);
+    const errRes = engine2.calculate(project.id, customMonthlyId, project.year, 4, "actual");
+    expect(errRes.state).toBe("ErrorFallback");
+    expect(scalarValue(errRes)).toBe(0);
+  });
 });

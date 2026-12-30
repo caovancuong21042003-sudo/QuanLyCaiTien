@@ -74,7 +74,16 @@ public sealed partial class FieldFormulaEngine(ConfigurationDocument config, Pro
             if (field.Scope != "calendar" && project?.Year != q.Year || field.Scope == "monthly" && !Allowed(q)) return Result(Scalar(null), field.SemanticType);
             var formula = Formula(q, field);
             CalculationResult result;
-            if (formula is { ValueKind: JsonValueKind.Object } f) result = Evaluate(q, f.GetProperty("ast"));
+            if (formula is { ValueKind: JsonValueKind.Object } f)
+            {
+                var onlyFromStart = field.Scope == "monthly" && project != null
+                    && f.TryGetProperty("onlyFromStartMonth", out var onlyStartProp)
+                    && onlyStartProp.ValueKind == JsonValueKind.True;
+                if (onlyFromStart && q.Month < project!.StartMonth)
+                    result = Result(Scalar(null), field.SemanticType);
+                else
+                    result = ApplyFormulaOptions(Evaluate(q, f.GetProperty("ast")), f, field.SemanticType);
+            }
             else
             {
                 JsonElement? stored = field.InputMode == "fixed" ? field.FixedValue : field.Scope switch
@@ -92,6 +101,58 @@ public sealed partial class FieldFormulaEngine(ConfigurationDocument config, Pro
             return result;
         }
         finally { active.Remove(key); }
+    }
+
+    public static CalculationResult ApplyFormulaOptions(CalculationResult result, JsonElement formulaObj, string semanticType)
+    {
+        if (formulaObj.ValueKind != JsonValueKind.Object) return result;
+        if (result.State != "Error"
+            && formulaObj.TryGetProperty("blankWhenInputsEmpty", out var blankProp)
+            && blankProp.ValueKind == JsonValueKind.True)
+        {
+            var monthlyInputs = result.Trace.Where(t => t.Month != null && !string.IsNullOrEmpty(t.ProjectId)).ToList();
+            if (monthlyInputs.Count > 0 && monthlyInputs.All(t => t.Value == null))
+                return Result(Scalar(null), semanticType, result.Trace);
+        }
+        if (result.State == "Error"
+            && formulaObj.TryGetProperty("onError", out var onErrorProp)
+            && onErrorProp.ValueKind == JsonValueKind.String)
+        {
+            var mode = onErrorProp.GetString();
+            if (mode == "null")
+                return Result(Scalar(null), semanticType, result.Trace) with { State = "ErrorFallback", OriginalError = result.ErrorCode, UsedFallback = true };
+            if (mode == "zero")
+                return Result(Scalar(0d), semanticType, result.Trace) with { State = "ErrorFallback", OriginalError = result.ErrorCode, UsedFallback = true };
+        }
+        return result;
+    }
+
+    public CalculationResult EvaluatePreview(CalculationQuery q, JsonElement ast, JsonElement? formulaOptions)
+    {
+        if (q.Kind == "field")
+        {
+            var field = Field(q.ProjectId, q.FieldId);
+            var project = projects.Find(x => x.Id == q.ProjectId);
+            var semanticType = field?.SemanticType ?? "Number";
+            if (formulaOptions is { ValueKind: JsonValueKind.Object } opts)
+            {
+                if (field?.Scope == "monthly" && project != null
+                    && opts.TryGetProperty("onlyFromStartMonth", out var onlyStartProp)
+                    && onlyStartProp.ValueKind == JsonValueKind.True
+                    && q.Month < project.StartMonth)
+                    return Result(Scalar(null), semanticType);
+                return ApplyFormulaOptions(Evaluate(q, ast), opts, semanticType);
+            }
+            return Evaluate(q, ast);
+        }
+
+        var summaryResult = EvaluateSummary(q, ast);
+        if (formulaOptions is { ValueKind: JsonValueKind.Object } summaryOpts)
+        {
+            var semanticType = MetricField(q.FieldId)?.SemanticType ?? "Number";
+            return ApplyFormulaOptions(summaryResult, summaryOpts, semanticType);
+        }
+        return summaryResult;
     }
 
     public CalculationResult Evaluate(CalculationQuery q, JsonElement ast)
@@ -164,8 +225,9 @@ public sealed partial class FieldFormulaEngine(ConfigurationDocument config, Pro
 }
 
 public sealed class FormulaTypeException(string code) : Exception(code);
-internal sealed class AstTypeChecker(Func<string, FieldDefinition?> field)
+internal sealed class AstTypeChecker(Func<string, string, FieldDefinition?> fieldByKind)
 {
+    public AstTypeChecker(Func<string, FieldDefinition?> field) : this((_, id) => field(id)) { }
     private sealed record TypeInfo(string Semantic, string? Axis = null);
     private static void Require(bool value, string error = "InvalidType") { if (!value) throw new FormulaTypeException(error); }
     private static string? Common(IEnumerable<TypeInfo> types)
@@ -179,9 +241,15 @@ internal sealed class AstTypeChecker(Func<string, FieldDefinition?> field)
         Require(depth <= 100, "InvalidFormula");
         var kind = FieldFormulaEngine.Text(ast, "kind");
         if (kind == "literal") return new(ast.GetProperty("value").ValueKind switch { JsonValueKind.Null => "Null", JsonValueKind.Number => "Number", JsonValueKind.True or JsonValueKind.False => "Boolean", _ => "Text" });
-        if (kind is "fieldReference" or "metricReference" or "summaryReference")
+        if (kind is "fieldReference" or "metricReference" or "summaryReference" or "projectColumnReference")
         {
-            var definition = field(ast.GetProperty(kind == "fieldReference" ? "fieldId" : "metricId").GetString()!) ?? throw new FormulaTypeException("MissingField");
+            var refIdProp = kind switch
+            {
+                "fieldReference" => "fieldId",
+                "projectColumnReference" => "projectColumnId",
+                _ => "metricId",
+            };
+            var definition = fieldByKind(kind, ast.GetProperty(refIdProp).GetString()!) ?? throw new FormulaTypeException("MissingField");
             var project = FieldFormulaEngine.Text(ast, "projectScope") is "all" or "filtered";
             var month = definition.Scope != "project" && ast.TryGetProperty("period", out var period) && FieldFormulaEngine.Text(period, "kind") is "range" or "selected" or "even" or "odd" or "ytd";
             if (kind == "summaryReference") return new(definition.SemanticType, FieldFormulaEngine.Text(ast, "summaryKind") == "column" ? project ? "project" : null : month ? "month" : null);
@@ -201,16 +269,22 @@ internal sealed class AstTypeChecker(Func<string, FieldDefinition?> field)
         var name = FieldFormulaEngine.Text(ast, "name")!.ToUpperInvariant();
         if (name == "AVG") name = "AVERAGE";
         var args = ast.GetProperty("args").EnumerateArray().Select(Visit).ToList();
-        var exact = name switch { "ROUND" or "ROUNDUP" or "ROUNDDOWN" or "IFERROR" => 2, "IF" => 3, "ABS" or "NOT" or "ISBLANK" or "ISNUMBER" or "ISTEXT" or "LAST" or "CUMSUM" => 1, _ => 0 };
-        Require(args.Count > 0 && (exact == 0 || exact == args.Count), "InvalidFormula");
+        var exact = name switch { "IFERROR" or "IFBLANK" => 2, "ABS" or "NOT" or "ISBLANK" or "ISNUMBER" or "ISTEXT" or "LAST" or "CUMSUM" => 1, _ => 0 };
+        var validArity = name switch
+        {
+            "IF" => args.Count is 2 or 3,
+            "ROUND" or "ROUNDUP" or "ROUNDDOWN" => args.Count is 1 or 2,
+            _ => args.Count > 0 && (exact == 0 || exact == args.Count),
+        };
+        Require(validArity, "InvalidFormula");
         var input = args[0];
         void Numbers() => Require(args.All(x => x.Semantic is "Number" or "Null"));
         if (name is "SUM" or "AVERAGE" or "MIN" or "MAX" or "SUMPRODUCT") { Numbers(); if (name == "SUMPRODUCT") Common(args); return new("Number"); }
         if (name == "COUNT") return new("Number");
         if (name == "LAST") { Require(input.Axis is null or "month", "IncompatibleSeriesAxis"); return new(input.Semantic); }
         if (name == "CUMSUM") { Require(input.Axis == "month", input.Axis == null ? "InvalidType" : "IncompatibleSeriesAxis"); Numbers(); return new("Number", "month"); }
-        if (name == "IF") { Require(input.Semantic is "Boolean" or "Null"); return new(args[1].Semantic == "Null" ? args[2].Semantic : args[1].Semantic, Common(args)); }
-        if (name == "IFERROR") return new(args.Find(x => x.Semantic != "Null")?.Semantic ?? "Null", Common(args));
+        if (name == "IF") { Require(input.Semantic is "Boolean" or "Null"); return new(args[1].Semantic == "Null" ? (args.Count > 2 ? args[2].Semantic : "Null") : args[1].Semantic, Common(args)); }
+        if (name is "IFERROR" or "IFBLANK") return new(args.Find(x => x.Semantic != "Null")?.Semantic ?? "Null", Common(args));
         if (name is "AND" or "OR" or "NOT") { Require(args.All(x => x.Semantic is "Boolean" or "Null")); return new("Boolean", Common(args)); }
         if (name is "ISBLANK" or "ISNUMBER" or "ISTEXT") return new("Boolean", input.Axis);
         Require(new[] { "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS" }.Contains(name), "InvalidFormula"); Numbers(); return new("Number", Common(args));

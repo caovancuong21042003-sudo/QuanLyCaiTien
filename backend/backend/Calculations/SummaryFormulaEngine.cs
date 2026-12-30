@@ -14,6 +14,34 @@ public sealed partial class FieldFormulaEngine
         return metric == null ? null : new FieldDefinition { Id = id, Label = metric.Label, Scope = "monthly", SemanticType = metric.SemanticType };
     }
 
+    private FieldDefinition? ProjectColumnField(string id)
+    {
+        var col = config.SummaryProjectColumns.Find(x => x.Id == id);
+        return col == null ? null : new FieldDefinition { Id = id, Label = col.Label, Scope = "project", SemanticType = "Number" };
+    }
+
+    private FieldDefinition? CalendarField(string id) =>
+        config.FieldDefinitions.Find(f => f.Id == id && f.DeletedAt == null && f.Scope == "calendar");
+
+    private FieldDefinition? MappedProjectField(string projectId, string projectColumnId)
+    {
+        var template = Template(projectId);
+        foreach (var field in config.FieldDefinitions)
+        {
+            if (field.DeletedAt != null || field.Scope != "project") continue;
+            if (field.OwnerType == "project" && field.OwnerId != projectId) continue;
+            var cfg = config.ProjectFieldConfigs.Find(x => x.ProjectId == projectId && x.FieldId == field.Id);
+            var tpl = template?.ProjectFields.Find(x => x.FieldId == field.Id);
+            var visible = cfg?.Visible ?? tpl?.Visible ?? (field.OwnerType == "project");
+            if (!visible) continue;
+            var mappedCol = cfg is { HasSummaryOverride: true }
+                ? cfg.SummaryProjectColumnId
+                : tpl?.SummaryProjectColumnId;
+            if (mappedCol == projectColumnId) return field;
+        }
+        return null;
+    }
+
     private CalculationResult CalculateSummary(CalculationQuery q)
     {
         var key = Key(q);
@@ -31,13 +59,18 @@ public sealed partial class FieldFormulaEngine
                 var target = q.Kind == "summaryColumn" ? "column" : "row";
                 if (target == "column" ? config.SummaryColumns.All(x => x.Id != q.SummaryId) : config.SummaryRows.All(x => x.Id != q.SummaryId)) return Error("MissingField");
                 if (q.Kind == "summaryIntersection" && config.SummaryColumns.All(x => x.Id != q.SummaryColumnId)) return Error("MissingField");
-                var definition = config.SummaryFormulas.Find(x => x.TargetKind == target && x.SummaryId == q.SummaryId && x.MetricId == q.FieldId && x.ColumnId == q.ColumnId);
+                var definition = target == "column"
+                    ? SummaryFormula.ResolveColumnFormula(config.SummaryFormulas, q.SummaryId!, q.FieldId, q.ColumnId, q.ProjectId)
+                    : config.SummaryFormulas.Find(x => x.TargetKind == "row" && x.ProjectId == null && x.SummaryId == q.SummaryId && x.MetricId == q.FieldId && x.ColumnId == q.ColumnId);
                 if (definition == null) result = Result(Scalar(null), metric.SemanticType);
                 else
                 {
                     var context = q;
                     if (q.Kind == "summaryColumn") context = q with { Month = ContextMonth(q.SummaryId) };
-                    result = EvaluateSummary(context, definition.Formula.GetProperty("ast"));
+                    result = ApplyFormulaOptions(
+                        EvaluateSummary(context, definition.Formula.GetProperty("ast")),
+                        definition.Formula,
+                        metric.SemanticType);
                 }
             }
             cache[key] = result;
@@ -51,11 +84,56 @@ public sealed partial class FieldFormulaEngine
     {
         try
         {
-            new AstTypeChecker(MetricField).Check(ast);
-            return new AstEvaluator(reference => Text(reference, "kind") == "fieldReference" ? Error("MissingField") : ResolveSummary(q, reference)).Evaluate(ast);
+            var allowProjectFields = q.Kind == "summaryColumn" && !string.IsNullOrEmpty(q.ProjectId);
+            new AstTypeChecker((kind, id) => kind switch
+            {
+                "fieldReference" => CalendarField(id) ?? (allowProjectFields ? Field(q.ProjectId, id) : null),
+                "projectColumnReference" => ProjectColumnField(id),
+                _ => MetricField(id),
+            }).Check(ast);
+            return new AstEvaluator(reference =>
+            {
+                var refKind = Text(reference, "kind");
+                if (refKind == "fieldReference")
+                {
+                    var fieldId = Text(reference, "fieldId") ?? "";
+                    if (CalendarField(fieldId) != null || allowProjectFields)
+                        return ResolveOne(q with { Kind = "field" }, reference, fieldId);
+                    return Error("MissingField");
+                }
+                if (refKind == "projectColumnReference")
+                    return ResolveProjectColumn(q, reference);
+                return ResolveSummary(q, reference);
+            }).Evaluate(ast);
         }
         catch (FormulaTypeException ex) { return Error(ex.Message); }
         catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException or FormatException or ArgumentException) { return Error("InvalidFormula"); }
+    }
+
+    private CalculationResult ResolveProjectColumn(CalculationQuery q, JsonElement reference, bool currentProject = false)
+    {
+        var colId = Text(reference, "projectColumnId") ?? "";
+        var colField = ProjectColumnField(colId);
+        if (colField == null) return Error("MissingField");
+        if (!currentProject && Text(reference, "projectScope") is "all" or "filtered")
+        {
+            var values = new Dictionary<string, object?>();
+            var trace = new List<TraceEntry>();
+            foreach (var project in ScopedProjects(q, reference))
+            {
+                var result = ResolveProjectColumn(q with { ProjectId = project.Id }, reference, true);
+                if (result.State == "Error") return result;
+                trace.AddRange(result.Trace);
+                values[$"p:{project.Id}"] = result.Value.Value;
+            }
+            return Result(Series("project", values), colField.SemanticType, trace);
+        }
+        var mapped = MappedProjectField(q.ProjectId, colId);
+        if (mapped == null) return Result(Scalar(null), colField.SemanticType);
+        return ResolveOne(
+            q with { Kind = "field" },
+            JsonSerializer.SerializeToElement(new { kind = "fieldReference", fieldId = mapped.Id }),
+            mapped.Id);
     }
 
     private IEnumerable<Project> ScopedProjects(CalculationQuery q, JsonElement reference) => projects.Where(p => p.Year == q.Year && (Text(reference, "projectScope") != "filtered" || filteredProjects == null || filteredProjects.Contains(p.Id)));

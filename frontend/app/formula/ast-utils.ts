@@ -137,8 +137,15 @@ function astNodeToTokens(
     const baseLabel =
       field?.scope === "monthly" || ast.columnId
         ? `[${field?.label ?? ast.fieldId} · ${column ?? translateUi("Thực tế")} · ${periodLabel(ast.period, currentMonth)}]`
-        : `[${field?.label ?? ast.fieldId}]`;
+        : field?.scope === "calendar" && ast.period
+          ? `[${field.label} · ${periodLabel(ast.period, currentMonth)}]`
+          : `[${field?.label ?? ast.fieldId}]`;
     return [{ raw, label: baseLabel }];
+  }
+  if (ast.kind === "projectColumnReference") {
+    const col = state.summaryProjectColumns.find((item) => item.id === ast.projectColumnId);
+    const raw = `[pcol:${ast.projectColumnId}${ast.projectScope ? `|${ast.projectScope}` : ""}]`;
+    return [{ raw, label: `[${col?.label ?? ast.projectColumnId}]` }];
   }
   if (ast.kind === "metricReference") {
     const metric = state.monthlySummaryMetrics.find((item) => item.id === ast.metricId);
@@ -243,9 +250,9 @@ export function formulaToTokens(
     return astToTokens(formula.ast, state, projectId, currentColumnId);
   }
 
-  const parts = source.split(/(\[(?:ref|metric|summary):[^\]]+\])/g).filter(Boolean);
+  const parts = source.split(/(\[(?:ref|metric|summary|pcol):[^\]]+\])/g).filter(Boolean);
   return parts.flatMap((part) => {
-    if (!/^\[(?:ref|metric|summary):/.test(part)) return [{ raw: part, label: part }];
+    if (!/^\[(?:ref|metric|summary|pcol):/.test(part)) return [{ raw: part, label: part }];
     try {
       const reference = parseFormula(part);
       return astToTokens(reference, state, projectId, currentColumnId);
@@ -300,6 +307,8 @@ function astToRawTokens(
         ast.projectScope ? `|${ast.projectScope}` : ""
       }]`,
     ];
+  if (ast.kind === "projectColumnReference")
+    return [`[pcol:${ast.projectColumnId}${ast.projectScope ? `|${ast.projectScope}` : ""}]`];
   if (ast.kind === "summaryReference")
     return [
       `[summary:${ast.summaryKind}|${ast.summaryId}|${ast.metricId}|${ast.columnId}|${periodToSyntax(ast.period)}${

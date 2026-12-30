@@ -6,6 +6,7 @@ type BufferedTextFieldProps = Omit<TextFieldProps, "value" | "onChange" | "onBlu
   onCommit: (value: string) => void;
   commitDelay?: number;
   formatDisplay?: (value: string) => string;
+  normalizeOnBlur?: (value: string) => string;
 };
 
 const inputText = (value: unknown) => (value == null ? "" : String(value));
@@ -19,6 +20,7 @@ export function BufferedTextField({
   onCommit,
   commitDelay = 450,
   formatDisplay,
+  normalizeOnBlur,
   onFocus,
   ...props
 }: BufferedTextFieldProps) {
@@ -83,7 +85,12 @@ export function BufferedTextField({
       onBlur={() => {
         focusedRef.current = false;
         if (formatDisplay) setShowRawValue(false);
-        commit(draftRef.current);
+        const finalValue = normalizeOnBlur ? normalizeOnBlur(draftRef.current) : draftRef.current;
+        if (finalValue !== draftRef.current) {
+          draftRef.current = finalValue;
+          setDraft(finalValue);
+        }
+        commit(finalValue);
       }}
     />
   );

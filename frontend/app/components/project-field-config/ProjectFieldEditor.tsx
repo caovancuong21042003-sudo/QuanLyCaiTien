@@ -141,6 +141,7 @@ export function ProjectFieldEditor({
           label={translateUi("Tên người dùng nhìn thấy")}
           value={config?.displayLabel ?? ""}
           placeholder={inheritedLabel}
+          slotProps={{ inputLabel: { shrink: true } }}
           helperText={translateUi("Chỉ đổi tên trong dự án này, không làm hỏng công thức.")}
           disabled={!visible}
           onCommit={(value) => onChange(field, { displayLabel: value.trim() || undefined })}
@@ -150,6 +151,7 @@ export function ProjectFieldEditor({
           label={translateUi("Hậu tố hiển thị")}
           value={config?.displaySuffix ?? ""}
           placeholder={inheritedSuffix ?? translateUi("Không có")}
+          slotProps={{ inputLabel: { shrink: true } }}
           disabled={!visible}
           onCommit={(value) => onChange(field, { displaySuffix: value.trim() || undefined })}
         />

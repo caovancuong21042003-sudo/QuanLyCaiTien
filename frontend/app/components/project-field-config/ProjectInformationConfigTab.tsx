@@ -304,7 +304,8 @@ export function ProjectInformationConfigTab({
                           onCommit={(label) => {
                             if (label.trim()) patchField(field.id, { label: label.trim() });
                           }}
-                          sx={{ minWidth: 200 }}
+                          fullWidth
+                          sx={{ minWidth: 270 }}
                         />
                       </TableCell>
                       <TableCell>

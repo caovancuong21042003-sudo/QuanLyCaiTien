@@ -11,7 +11,7 @@ import {
   type TraceEntry,
 } from "../domain/calculation-result";
 import type { FormulaAst } from "./ast";
-import type { KkvState, ProjectFieldDefinition } from "../domain/types";
+import type { FormulaDefinition, KkvState, ProjectFieldDefinition } from "../domain/types";
 import { DependencyGraph } from "./dependency-graph";
 import { evaluateAst } from "./evaluator";
 import { resolvePeriod } from "./period-resolver";
@@ -21,9 +21,12 @@ import { calculationKey, serverCalculationsFor, needsServerCalculations } from "
 import {
   baseFormulaForProject,
   defaultMonthlyColumnId,
+  effectiveProjectSummaryColumn,
   fieldDefinitionForProject,
   monthlyFieldForSummaryMetric,
   monthlyFieldAllowsColumn,
+  projectFieldsForProject,
+  resolveSummaryColumnFormula,
   summaryMetricAsField,
 } from "../domain/metadata";
 
@@ -34,7 +37,7 @@ const rawValue = (value: unknown) =>
 
 type ResolvableReference = Extract<
   FormulaAst,
-  { kind: "fieldReference" | "metricReference" | "summaryReference" }
+  { kind: "fieldReference" | "metricReference" | "summaryReference" | "projectColumnReference" }
 >;
 
 export interface FormulaEvaluationContext {
@@ -125,6 +128,14 @@ export class FormulaEngine {
         );
       if (reference.kind === "metricReference")
         return this.resolveMetricReference(projectId, reference, year, month, resolvedColumnId);
+      if (reference.kind === "projectColumnReference")
+        return this.resolveProjectColumnReference(
+          projectId,
+          reference,
+          year,
+          month,
+          resolvedColumnId,
+        );
       return this.resolveReference(projectId, reference, year, month, resolvedColumnId);
     });
   }
@@ -201,13 +212,126 @@ export class FormulaEngine {
                 summaryColumnId,
                 columnId,
               )
-            : errorResult("MissingField"),
+            : reference.kind === "projectColumnReference"
+              ? this.resolveProjectColumnReference(
+                  projectId,
+                  reference,
+                  year,
+                  this.state.periods.at(-1)?.month ?? 12,
+                  columnId,
+                )
+              : reference.kind === "fieldReference" && this.isCalendarField(reference.fieldId)
+                ? this.resolveReference(
+                    projectId,
+                    reference,
+                    year,
+                    this.state.periods.at(-1)?.month ?? 12,
+                    columnId,
+                  )
+                : errorResult("MissingField"),
+      this.calendarFieldsForSummary(),
       this.summaryFormulaFields(),
+      this.summaryProjectColumnFields(),
     );
+  }
+
+  private isCalendarField(fieldId: string) {
+    return this.state.fieldDefinitions.some(
+      (field) => field.id === fieldId && field.scope === "calendar" && !field.deletedAt,
+    );
+  }
+
+  private calendarFieldsForSummary() {
+    return this.state.fieldDefinitions.filter(
+      (field) => field.scope === "calendar" && !field.deletedAt,
+    );
+  }
+
+  private summaryProjectColumnFields(): ProjectFieldDefinition[] {
+    return this.state.summaryProjectColumns.map((col) => ({
+      id: col.id,
+      code: col.code,
+      label: col.label,
+      scope: "project",
+      ownerType: "system",
+      columnType: "standalone",
+      semanticType: "Number",
+      displayMode: "number",
+      inputMode: "manual",
+      rowIndex: 0,
+      sortOrder: col.sortOrder,
+    }));
   }
 
   private summaryFormulaFields() {
     return this.state.monthlySummaryMetrics.map(summaryMetricAsField);
+  }
+
+  private projectFieldsForSummary(projectId: string) {
+    return this.state.fieldDefinitions.filter(
+      (field) =>
+        !field.deletedAt && (field.ownerType !== "project" || field.ownerId === projectId),
+    );
+  }
+
+  private resolveProjectColumnReference(
+    projectId: string,
+    reference: Extract<FormulaAst, { kind: "projectColumnReference" }>,
+    year: number,
+    currentMonth: number,
+    currentColumn: string,
+  ): CalculationResult {
+    const col = this.state.summaryProjectColumns.find(
+      (item) => item.id === reference.projectColumnId,
+    );
+    if (!col) return errorResult("MissingField");
+    if (reference.projectScope === "all" || reference.projectScope === "filtered") {
+      const filteredIds =
+        reference.projectScope === "filtered" && this.context.filteredProjectIds
+          ? new Set(this.context.filteredProjectIds)
+          : undefined;
+      const projects = this.state.projects.filter(
+        (project) => project.year === year && (!filteredIds || filteredIds.has(project.id)),
+      );
+      const results = projects.map((project) => ({
+        projectId: project.id,
+        result: this.resolveProjectColumnReference(
+          project.id,
+          { ...reference, projectScope: "current" },
+          year,
+          currentMonth,
+          currentColumn,
+        ),
+      }));
+      const failed = results.find((item) => item.result.state === "Error");
+      if (failed) return failed.result;
+      return valueResult(
+        series(
+          "project",
+          Object.fromEntries(
+            results.map(({ projectId: sourceId, result }) => [
+              projectSeriesKey(sourceId),
+              result.value.kind === "scalar" ? result.value.value : null,
+            ]),
+          ),
+        ),
+        "Number",
+        results.flatMap(({ result }) => result.trace),
+      );
+    }
+    const mapped = projectFieldsForProject(this.state, projectId).find(
+      (field) =>
+        effectiveProjectSummaryColumn(this.state, projectId, field.id) ===
+        reference.projectColumnId,
+    );
+    if (!mapped) return valueResult(scalar(null), "Number");
+    return this.resolveReference(
+      projectId,
+      { kind: "fieldReference", fieldId: mapped.id, projectScope: "current" },
+      year,
+      currentMonth,
+      currentColumn,
+    );
   }
 
   private evaluateSummaryFormula(
@@ -216,7 +340,9 @@ export class FormulaEngine {
     year: number,
     month: number,
     columnId: string,
+    allowProjectFields = false,
   ) {
+    const useProjectFields = allowProjectFields && Boolean(projectId);
     return this.evaluateWithResolver(
       ast,
       (reference) =>
@@ -224,8 +350,16 @@ export class FormulaEngine {
           ? this.resolveSummaryReferenceAtMonth(projectId, reference, year, month, columnId)
           : reference.kind === "metricReference"
             ? this.resolveMetricReference(projectId, reference, year, month, columnId)
-            : errorResult("MissingField"),
+            : reference.kind === "projectColumnReference"
+              ? this.resolveProjectColumnReference(projectId, reference, year, month, columnId)
+              : useProjectFields || this.isCalendarField(reference.fieldId)
+                ? this.resolveReference(projectId, reference, year, month, columnId)
+                : errorResult("MissingField"),
+      useProjectFields
+        ? this.projectFieldsForSummary(projectId)
+        : this.calendarFieldsForSummary(),
       this.summaryFormulaFields(),
+      this.summaryProjectColumnFields(),
     );
   }
 
@@ -233,9 +367,11 @@ export class FormulaEngine {
     ast: FormulaAst,
     resolve: (reference: ResolvableReference) => CalculationResult,
     fields = this.state.fieldDefinitions,
+    metricFields?: ProjectFieldDefinition[],
+    projectColumnFields?: ProjectFieldDefinition[],
   ): CalculationResult {
     try {
-      typeCheck(ast, fields);
+      typeCheck(ast, fields, metricFields, projectColumnFields);
     } catch (error) {
       const message = (error as Error).message;
       return errorResult(
@@ -349,16 +485,28 @@ export class FormulaEngine {
         (item) => item.projectId === projectId && item.fieldId === fieldId,
       );
       if (projectOverride)
-        result = this.evaluate(projectId, projectOverride.formula.ast, year, month, columnId);
+        result = this.applyFormulaOptions(
+          this.evaluate(projectId, projectOverride.formula.ast, year, month, columnId),
+          projectOverride.formula,
+          field.semanticType,
+        );
       else {
         const baseFormula = baseFormulaForProject(this.state, projectId, field, columnId);
         result = baseFormula
-          ? this.evaluate(projectId, baseFormula.ast, year, month, columnId)
+          ? this.applyFormulaOptions(
+              this.evaluate(projectId, baseFormula.ast, year, month, columnId),
+              baseFormula,
+              field.semanticType,
+            )
           : this.projectValue(projectId, field);
       }
     } else if (field.scope === "calendar") {
       if (field.formula)
-        result = this.evaluate(projectId, field.formula.ast, year, month, columnId);
+        result = this.applyFormulaOptions(
+          this.evaluate(projectId, field.formula.ast, year, month, columnId),
+          field.formula,
+          field.semanticType,
+        );
       else {
         const stored = this.state.calendarValues.find(
           (item) => item.fieldId === fieldId && item.year === year && item.month === month,
@@ -379,16 +527,20 @@ export class FormulaEngine {
       const override =
         matchingOverrides.find((item) => item.projectId === projectId) ??
         matchingOverrides.find((item) => !item.projectId);
-      if (override) result = this.evaluate(projectId, override.formula.ast, year, month, columnId);
-      else if (baseFormulaForProject(this.state, projectId, field, columnId))
-        result = this.evaluate(
-          projectId,
-          baseFormulaForProject(this.state, projectId, field, columnId)!.ast,
-          year,
-          month,
-          columnId,
-        );
-      else if (field.inputMode === "fixed")
+      const activeFormula =
+        override?.formula ?? baseFormulaForProject(this.state, projectId, field, columnId);
+      if (activeFormula) {
+        const project = this.state.projects.find((item) => item.id === projectId);
+        if (activeFormula.onlyFromStartMonth && project && month < project.startMonth) {
+          result = valueResult(scalar(null), field.semanticType);
+        } else {
+          result = this.applyFormulaOptions(
+            this.evaluate(projectId, activeFormula.ast, year, month, columnId),
+            activeFormula,
+            field.semanticType,
+          );
+        }
+      } else if (field.inputMode === "fixed")
         result = valueResult(scalar(rawValue(field.fixedValue ?? null)), field.semanticType, [
           this.trace(field, field.fixedValue ?? null, month, columnId, projectId),
         ]);
@@ -423,6 +575,34 @@ export class FormulaEngine {
     return result;
   }
 
+  private applyFormulaOptions(
+    result: CalculationResult,
+    formula: FormulaDefinition,
+    semanticType: ProjectFieldDefinition["semanticType"],
+  ): CalculationResult {
+    if (result.state !== "Error" && formula.blankWhenInputsEmpty) {
+      const monthlyInputs = result.trace.filter(
+        (entry) => entry.month != null && Boolean(entry.projectId),
+      );
+      if (monthlyInputs.length > 0 && monthlyInputs.every((entry) => entry.value == null)) {
+        return valueResult(scalar(null), semanticType, result.trace);
+      }
+    }
+    if (result.state === "Error" && formula.onError && formula.onError !== "error") {
+      return {
+        ...valueResult(
+          scalar(formula.onError === "zero" ? 0 : null),
+          semanticType,
+          result.trace,
+        ),
+        state: "ErrorFallback",
+        originalError: result.errorCode,
+        usedFallback: true,
+      };
+    }
+    return result;
+  }
+
   private projectValue(projectId: string, field: ProjectFieldDefinition): CalculationResult {
     const entry = this.state.fieldValues.find(
       (item) => item.projectId === projectId && item.fieldId === field.id,
@@ -453,12 +633,12 @@ export class FormulaEngine {
       this.graph.leave(key);
       return errorResult("MissingField");
     }
-    const definition = this.state.summaryFormulas.find(
-      (item) =>
-        item.targetKind === "column" &&
-        item.summaryId === summaryColumnId &&
-        item.metricId === metricId &&
-        item.columnId === columnId,
+    const definition = resolveSummaryColumnFormula(
+      this.state.summaryFormulas,
+      summaryColumnId,
+      metricId,
+      columnId,
+      projectId,
     );
     if (!definition) {
       const result = valueResult(scalar(null), metric.semanticType);
@@ -470,12 +650,17 @@ export class FormulaEngine {
     const contextMonth = summaryColumn?.months.length
       ? Math.max(...summaryColumn.months)
       : (this.state.periods.at(-1)?.month ?? 12);
-    const result = this.evaluateSummaryFormula(
-      projectId,
-      definition.formula.ast,
-      year,
-      contextMonth,
-      columnId,
+    const result = this.applyFormulaOptions(
+      this.evaluateSummaryFormula(
+        projectId,
+        definition.formula.ast,
+        year,
+        contextMonth,
+        columnId,
+        Boolean(definition.projectId),
+      ),
+      definition.formula,
+      metric.semanticType,
     );
     this.graph.leave(key);
     this.graph.set(key, result);
@@ -502,13 +687,18 @@ export class FormulaEngine {
     const definition = this.state.summaryFormulas.find(
       (item) =>
         item.targetKind === "row" &&
+        !item.projectId &&
         item.summaryId === summaryRowId &&
         item.metricId === metricId &&
         item.columnId === columnId,
     );
     const result =
       metric && definition
-        ? this.evaluateSummaryFormula(projectId, definition.formula.ast, year, month, columnId)
+        ? this.applyFormulaOptions(
+            this.evaluateSummaryFormula(projectId, definition.formula.ast, year, month, columnId),
+            definition.formula,
+            metric.semanticType,
+          )
         : metric
           ? valueResult(scalar(null), metric.semanticType)
           : errorResult("MissingField");
@@ -537,18 +727,23 @@ export class FormulaEngine {
     const definition = this.state.summaryFormulas.find(
       (item) =>
         item.targetKind === "row" &&
+        !item.projectId &&
         item.summaryId === summaryRowId &&
         item.metricId === metricId &&
         item.columnId === columnId,
     );
     const result =
       metric && definition
-        ? this.evaluateSummaryRowAtSummaryColumn(
-            projectId,
-            definition.formula.ast,
-            year,
-            summaryColumnId,
-            columnId,
+        ? this.applyFormulaOptions(
+            this.evaluateSummaryRowAtSummaryColumn(
+              projectId,
+              definition.formula.ast,
+              year,
+              summaryColumnId,
+              columnId,
+            ),
+            definition.formula,
+            metric.semanticType,
           )
         : metric
           ? valueResult(scalar(null), metric.semanticType)

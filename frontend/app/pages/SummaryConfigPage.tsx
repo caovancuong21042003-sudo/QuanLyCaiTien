@@ -1,10 +1,11 @@
 import { Box, Stack, Typography } from "@mui/material";
 import { SummaryConfigTab } from "../components/summary-config/SummaryConfigTab";
 import { useKkv } from "../context/kkv-context";
-import { useI18n } from "../i18n/i18n-context";
+import { useI18n, useLocalizedState } from "../i18n/i18n-context";
 
 export function SummaryConfigPage() {
-  const { state, updateState, monthlySummaryMetricProjectCounts } = useKkv();
+  const { state: rawState, updateState, monthlySummaryMetricProjectCounts } = useKkv();
+  const state = useLocalizedState(rawState);
   const { t } = useI18n();
 
   return (

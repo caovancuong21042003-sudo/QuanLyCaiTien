@@ -21,7 +21,9 @@ internal sealed record ExcelComboChartSpec(
     int ToCol,
     int ToRow,
     string ChartKind = "combo",
-    bool Stacked = false);
+    bool Stacked = false,
+    bool UseSecondaryAxis = true,
+    string EditingLanguage = "vi-VN");
 
 /// <summary>
 /// Hậu xử lý OpenXML trên tệp .xlsx do ClosedXML sinh ra:
@@ -75,6 +77,7 @@ internal static class ExcelChartPostProcessor
                     cell.CellValue?.Remove();
                     if (val is double d && double.IsFinite(d))
                     {
+                        if (d == 0) d = 0;
                         cell.DataType = null;
                         cell.InsertAfter(new S.CellValue(d.ToString("G17", CultureInfo.InvariantCulture)), cell.CellFormula);
                     }
@@ -175,7 +178,8 @@ internal static class ExcelChartPostProcessor
         var isHorizontal = spec.ChartKind == "horizontalBar";
         var hasBars = spec.BarSeries.Count > 0;
         var hasLines = !isHorizontal && spec.LineSeries.Count > 0;
-        var useSecondaryAxis = hasBars && hasLines;
+        var useSecondaryAxis = spec.UseSecondaryAxis && hasBars && hasLines;
+        var chartLang = string.IsNullOrWhiteSpace(spec.EditingLanguage) ? "vi-VN" : spec.EditingLanguage;
         var lineCatAxisId = useSecondaryAxis ? secondaryCatAxisId : primaryCatAxisId;
         var lineValAxisId = useSecondaryAxis ? secondaryValAxisId : primaryValAxisId;
 
@@ -298,7 +302,7 @@ internal static class ExcelChartPostProcessor
                 new C.MinorTickMark { Val = C.TickMarkValues.None },
                 new C.TickLabelPosition { Val = C.TickLabelPositionValues.NextTo },
                 new C.CrossingAxis { Val = secondaryValAxisId },
-                new C.Crosses { Val = C.CrossesValues.AutoZero },
+                new C.Crosses { Val = C.CrossesValues.Maximum },
                 new C.AutoLabeled { Val = true },
                 new C.LabelAlignment { Val = C.LabelAlignmentValues.Center },
                 new C.LabelOffset { Val = 100 }));
@@ -327,7 +331,7 @@ internal static class ExcelChartPostProcessor
                         new A.Paragraph(
                             new A.ParagraphProperties(new A.DefaultRunProperties()),
                             new A.Run(
-                                new A.RunProperties { Language = "vi-VN", FontSize = 1350, Bold = true },
+                                new A.RunProperties { Language = chartLang, FontSize = 1350, Bold = true },
                                 new A.Text(spec.ChartTitle))))),
                 new C.Overlay { Val = false }),
             new C.AutoTitleDeleted { Val = false },
@@ -339,13 +343,14 @@ internal static class ExcelChartPostProcessor
             new C.DisplayBlanksAs { Val = C.DisplayBlanksAsValues.Gap });
 
         return new C.ChartSpace(
-            new C.EditingLanguage { Val = "vi-VN" },
+            new C.EditingLanguage { Val = chartLang },
             new C.RoundedCorners { Val = false },
             chart);
     }
 
     private static C.ChartSpace BuildPieOrDoughnutChartSpace(ExcelComboChartSpec spec)
     {
+        var chartLang = string.IsNullOrWhiteSpace(spec.EditingLanguage) ? "vi-VN" : spec.EditingLanguage;
         var primarySeries = spec.BarSeries.FirstOrDefault() ?? spec.LineSeries.FirstOrDefault()!;
         var pieSeries = new C.PieChartSeries(
             new C.Index { Val = 0U },
@@ -385,7 +390,7 @@ internal static class ExcelChartPostProcessor
                         new A.Paragraph(
                             new A.ParagraphProperties(new A.DefaultRunProperties()),
                             new A.Run(
-                                new A.RunProperties { Language = "vi-VN", FontSize = 1350, Bold = true },
+                                new A.RunProperties { Language = chartLang, FontSize = 1350, Bold = true },
                                 new A.Text(spec.ChartTitle))))),
                 new C.Overlay { Val = false }),
             new C.AutoTitleDeleted { Val = false },
@@ -396,7 +401,7 @@ internal static class ExcelChartPostProcessor
             new C.PlotVisibleOnly { Val = true });
 
         return new C.ChartSpace(
-            new C.EditingLanguage { Val = "vi-VN" },
+            new C.EditingLanguage { Val = chartLang },
             new C.RoundedCorners { Val = false },
             chart);
     }

@@ -401,7 +401,11 @@ function SummaryProjectColumnsTab({
   useI18n();
   return (
     <Stack spacing={2}>
-      <Alert severity="info">{translateUi("Đây chỉ là các vị trí hiển thị chung trên bảng tổng hợp. Cột không lưu giá trị và không xuất hiện trong Trình tạo công thức; mỗi dự án tự gán chỉ tiêu của mình vào một cột phù hợp.")}</Alert>
+      <Alert severity="info">
+        {translateUi(
+          "Đây là các cột thông tin dự án chung hiển thị trên bảng tổng hợp và có thể dùng làm tham chiếu trong công thức tổng hợp. Mỗi dự án tự gán chỉ tiêu của mình vào cột phù hợp.",
+        )}
+      </Alert>
       <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center", gap: 1 }}>
         <Box>
           <Typography variant="h6">{translateUi("Bố cục thông tin tổng hợp")}</Typography>
@@ -815,7 +819,27 @@ function ColumnsTab({
 function CalendarTab({ state, updateState }: { state: State; updateState: UpdateState }) {
   useI18n();
   const fields = calendarFields(state);
-  const updateCalendar = (fieldId: string, month: number, value: unknown) =>
+  const workingDaysField = fields.find((field) => field.id === "workingDays");
+  const totalWorkingDays = workingDaysField
+    ? state.periods.reduce((sum, period) => {
+        const raw = state.calendarValues.find(
+          (item) =>
+            item.fieldId === workingDaysField.id &&
+            item.year === state.selectedYear &&
+            item.month === period.month,
+        )?.value;
+        return sum + (typeof raw === "number" && Number.isFinite(raw) ? raw : 0);
+      }, 0)
+    : null;
+
+  const maxDaysInMonth = (month: number) => new Date(state.selectedYear, month, 0).getDate();
+
+  const updateCalendar = (fieldId: string, month: number, value: unknown) => {
+    let normalized = value;
+    if (fieldId === "workingDays" && typeof value === "number" && Number.isFinite(value)) {
+      const limit = maxDaysInMonth(month);
+      normalized = Math.min(limit, Math.max(0, Math.round(value)));
+    }
     updateState((current) => {
       const exists = current.calendarValues.some(
         (item) =>
@@ -824,35 +848,80 @@ function CalendarTab({ state, updateState }: { state: State; updateState: Update
       const calendarValues = exists
         ? current.calendarValues.map((item) =>
             item.fieldId === fieldId && item.year === current.selectedYear && item.month === month
-              ? { ...item, value }
+              ? { ...item, value: normalized }
               : item,
           )
-        : [...current.calendarValues, { fieldId, year: current.selectedYear, month, value }];
+        : [
+            ...current.calendarValues,
+            { fieldId, year: current.selectedYear, month, value: normalized },
+          ];
       return { ...current, calendarValues };
     });
+  };
+
   return (
-    <Stack spacing={1.5}>
-      <Box>
-        <Typography variant="h6">{translateUi("Lịch làm việc năm")} {state.selectedYear}</Typography>
-        <Typography variant="body2" color="text.secondary">{translateUi("Nhập số ngày làm việc dùng chung cho mọi dự án. Mỗi năm có một bộ 12 tháng độc lập.")}</Typography>
-      </Box>
-      <Box sx={{ overflowX: "auto" }}>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>{translateUi("Tháng")}</TableCell>
-              {fields.map((field) => (
-                <TableCell key={field.id}>
-                  {field.label}
-                  {field.suffix ? ` (${field.suffix})` : ""}
-                </TableCell>
-              ))}
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {state.periods.map((period) => (
-              <TableRow key={period.month}>
-                <TableCell>{period.label}</TableCell>
+    <Stack spacing={2}>
+      <Stack
+        direction={{ xs: "column", sm: "row" }}
+        sx={{ justifyContent: "space-between", alignItems: { sm: "center" }, gap: 1 }}
+      >
+        <Box>
+          <Typography variant="h6">
+            {translateUi("Lịch làm việc năm")} {state.selectedYear}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {translateUi(
+              "Nhập số ngày làm việc dùng chung cho mọi dự án. Mỗi năm có một bộ 12 tháng độc lập.",
+            )}
+          </Typography>
+        </Box>
+        {totalWorkingDays !== null && (
+          <Chip
+            color="primary"
+            variant="outlined"
+            sx={{ fontWeight: 700, alignSelf: { xs: "flex-start", sm: "center" } }}
+            label={`${translateUi("Tổng cả năm:")} ${totalWorkingDays} ${translateUi(workingDaysField?.suffix ?? "ngày")}`}
+          />
+        )}
+      </Stack>
+
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: {
+            xs: "1fr",
+            sm: "repeat(2, minmax(0, 1fr))",
+            md: "repeat(3, minmax(0, 1fr))",
+            lg: "repeat(4, minmax(0, 1fr))",
+          },
+          gap: 1.5,
+        }}
+      >
+        {state.periods.map((period) => {
+          const monthMax = maxDaysInMonth(period.month);
+          return (
+            <Box
+              key={period.month}
+              sx={{
+                p: 1.5,
+                border: 1,
+                borderColor: "divider",
+                borderRadius: 1.5,
+                bgcolor: "background.paper",
+              }}
+            >
+              <Stack
+                direction="row"
+                sx={{ justifyContent: "space-between", alignItems: "baseline", mb: 1 }}
+              >
+                <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
+                  {translateUi(period.label)}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {translateUi("Tối đa")} {monthMax} {translateUi("ngày")}
+                </Typography>
+              </Stack>
+              <Stack spacing={1}>
                 {fields.map((field) => {
                   const stored = state.calendarValues.find(
                     (item) =>
@@ -860,24 +929,36 @@ function CalendarTab({ state, updateState }: { state: State; updateState: Update
                       item.year === state.selectedYear &&
                       item.month === period.month,
                   )?.value;
+                  const isWorkingDays = field.id === "workingDays";
                   return (
-                    <TableCell key={field.id}>
+                    <Box key={field.id}>
+                      {fields.length > 1 && (
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ display: "block", mb: 0.25 }}
+                        >
+                          {field.label}
+                        </Typography>
+                      )}
                       <TypedFieldInput
                         field={field}
                         value={stored}
+                        fullWidth
+                        endText={field.suffix ? translateUi(field.suffix) : undefined}
                         ariaLabel={`${field.label} ${period.label}`}
-                        min={field.id === "workingDays" ? 0 : undefined}
-                        max={field.id === "workingDays" ? 31 : undefined}
-                        step={field.id === "workingDays" ? 1 : "any"}
+                        min={isWorkingDays ? 0 : undefined}
+                        max={isWorkingDays ? monthMax : undefined}
+                        step={isWorkingDays ? 1 : "any"}
                         onCommit={(value) => updateCalendar(field.id, period.month, value)}
                       />
-                    </TableCell>
+                    </Box>
                   );
                 })}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+              </Stack>
+            </Box>
+          );
+        })}
       </Box>
     </Stack>
   );

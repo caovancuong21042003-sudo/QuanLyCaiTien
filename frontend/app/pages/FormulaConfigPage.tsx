@@ -10,12 +10,14 @@ import {
   Button,
   Card,
   CardContent,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
   FormControl,
+  FormControlLabel,
   IconButton,
   InputLabel,
   MenuItem,
@@ -61,6 +63,7 @@ import { parseFormula } from "../formula/parser";
 import {
   analyzeParentheses,
   completeMissingClosingParentheses,
+  diagnoseFormulaAst,
   formulasAreEquivalent,
 } from "../formula/formula-validation";
 import type { CalculationResult } from "../domain/calculation-result";
@@ -115,6 +118,7 @@ function normalizeSearchText(value: string) {
   return value
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
     .toLocaleLowerCase("vi")
     .trim();
 }
@@ -293,6 +297,15 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
     () => tokensToExpression(tokens).internal,
   );
   const [editorOptionsDirty, setEditorOptionsDirty] = useState(false);
+  const [onErrorOption, setOnErrorOption] = useState<"error" | "null" | "zero">(
+    () => firstDefinition?.onError ?? "null",
+  );
+  const [onlyFromStartMonthOption, setOnlyFromStartMonthOption] = useState(
+    () => Boolean(firstDefinition?.onlyFromStartMonth),
+  );
+  const [blankWhenInputsEmptyOption, setBlankWhenInputsEmptyOption] = useState(
+    () => Boolean(firstDefinition?.blankWhenInputsEmpty),
+  );
   const editorRef = useRef<FormulaEditorHandle>(null);
   const [formulaScope, setFormulaScope] = useState<FormulaScope>(
     initialOverride ? "override" : "default",
@@ -492,13 +505,6 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
   const resolvedReferenceColumn =
     referenceColumn === SAME_RESULT_COLUMN ? resultColumn : referenceColumn;
   const resolvedReferenceColumnLabel = columnLabel(resolvedReferenceColumn);
-  const sameItemProjects = selectedProject
-    ? projects.filter((project) =>
-        selectedProject.improvementItemId
-          ? project.improvementItemId === selectedProject.improvementItemId
-          : project.id === selectedProject.id,
-      )
-    : [];
   const { internal, business } = expression;
   const formulaEditorDirty =
     normalizeExpression(internal) !== normalizeExpression(editorBaselineInternal);
@@ -558,12 +564,15 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
     return { kind: periodKind } as PeriodSelector;
   };
 
-  const loadEditor = (nextTokens: DisplayToken[]) => {
+  const loadEditor = (nextTokens: DisplayToken[], sourceDefinition?: FormulaDefinition | null) => {
     const nextExpression = tokensToExpression(nextTokens);
     setTokens(nextTokens);
     setEditorRevision((current) => current + 1);
     setExpression(nextExpression);
     setEditorBaselineInternal(nextExpression.internal);
+    setOnErrorOption(sourceDefinition?.onError ?? "null");
+    setOnlyFromStartMonthOption(Boolean(sourceDefinition?.onlyFromStartMonth));
+    setBlankWhenInputsEmptyOption(Boolean(sourceDefinition?.blankWhenInputsEmpty));
     setEditorOptionsDirty(false);
     setFieldSearch("");
   };
@@ -611,7 +620,10 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
       : baseFormulaForProject(state, contextProjectId, field, nextColumn);
     setFormulaScope("default");
     setEditingOverrideId(null);
-    loadEditor(definition ? formulaToTokens(definition, state, contextProjectId, nextColumn) : []);
+    loadEditor(
+      definition ? formulaToTokens(definition, state, contextProjectId, nextColumn) : [],
+      definition,
+    );
     setResultColumn(nextColumn);
     setReferenceColumn(field?.scope === "monthly" ? SAME_RESULT_COLUMN : nextColumn);
   };
@@ -733,6 +745,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
     setReferenceColumn(SAME_RESULT_COLUMN);
     loadEditor(
       formulaToTokens(override.formula, state, override.projectId ?? projectId, override.columnId),
+      override.formula,
     );
     setMonthPickerOpen(false);
     setMessage(null);
@@ -751,6 +764,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
         override.projectId,
         override.formula.columnId ?? resultColumn,
       ),
+      override.formula,
     );
     setMonthPickerOpen(false);
     setMessage(null);
@@ -764,7 +778,10 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
     setOverrideMonths(months?.length ? [...months] : state.periods.map((period) => period.month));
     setOverrideProjectId(projectId);
     setReferenceColumn(targetField?.scope === "monthly" ? SAME_RESULT_COLUMN : resultColumn);
-    loadEditor(definition ? formulaToTokens(definition, state, projectId, resultColumn) : []);
+    loadEditor(
+      definition ? formulaToTokens(definition, state, projectId, resultColumn) : [],
+      definition,
+    );
     setMonthPickerOpen(false);
     setMessage(null);
     setProjectEditorOpen(true);
@@ -787,6 +804,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
       hasExistingTemplateFormula && targetTemplateFormula
         ? formulaToTokens(targetTemplateFormula, state, projectId, resultColumn)
         : [],
+      hasExistingTemplateFormula ? targetTemplateFormula : undefined,
     );
     setTemplateImpact(hasExistingTemplateFormula ? null : templateInheritedProjectCount);
     setMonthPickerOpen(false);
@@ -808,7 +826,10 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
       setFormulaScope("default");
       setEditingOverrideId(null);
       setReferenceColumn(targetField?.scope === "monthly" ? SAME_RESULT_COLUMN : resultColumn);
-      loadEditor(formulaToTokens(savedTemplateFormula, state, projectId, resultColumn));
+      loadEditor(
+        formulaToTokens(savedTemplateFormula, state, projectId, resultColumn),
+        savedTemplateFormula,
+      );
     } else {
       loadDefault(target, projectId, resultColumn, null);
     }
@@ -939,7 +960,28 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
         formulaScope === "override"
           ? baseFormulaForProject(state, overrideProjectId, targetField, resultColumn)
           : undefined;
-      if (formulaScope === "override" && formulasAreEquivalent(inheritedFormula?.ast, ast)) {
+      const formulaOptionFields: Partial<
+        Pick<FormulaDefinition, "onError" | "onlyFromStartMonth" | "blankWhenInputsEmpty">
+      > = {
+        ...(onErrorOption !== "error" ? { onError: onErrorOption } : {}),
+        ...(onlyFromStartMonthOption && targetField.scope === "monthly"
+          ? { onlyFromStartMonth: true }
+          : {}),
+        ...(blankWhenInputsEmptyOption && targetField.scope === "monthly"
+          ? { blankWhenInputsEmpty: true }
+          : {}),
+      };
+      const sameFormulaOptions =
+        (inheritedFormula?.onError ?? "null") === onErrorOption &&
+        Boolean(inheritedFormula?.onlyFromStartMonth) ===
+          (onlyFromStartMonthOption && targetField.scope === "monthly") &&
+        Boolean(inheritedFormula?.blankWhenInputsEmpty) ===
+          (blankWhenInputsEmptyOption && targetField.scope === "monthly");
+      if (
+        formulaScope === "override" &&
+        formulasAreEquivalent(inheritedFormula?.ast, ast) &&
+        sameFormulaOptions
+      ) {
         if (editingOverrideId) {
           updateState((current) =>
             targetField.scope === "project"
@@ -985,6 +1027,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
               businessExpression: savedBusiness,
               internalExpression: savedInternal,
               preserveUserParentheses: true,
+              ...formulaOptionFields,
             };
             const saved: ProjectFormulaOverride = {
               id,
@@ -1021,6 +1064,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
               businessExpression: savedBusiness,
               internalExpression: savedInternal,
               preserveUserParentheses: true,
+              ...formulaOptionFields,
             },
           };
           return {
@@ -1050,6 +1094,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
             businessExpression: savedBusiness,
             internalExpression: savedInternal,
             preserveUserParentheses: true,
+            ...formulaOptionFields,
           };
           savedTemplateDefinition = definition;
           return {
@@ -1110,6 +1155,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
                             businessExpression: savedBusiness,
                             internalExpression: savedInternal,
                             preserveUserParentheses: true,
+                            ...formulaOptionFields,
                           },
                         ],
                       }
@@ -1120,6 +1166,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
                           businessExpression: savedBusiness,
                           internalExpression: savedInternal,
                           preserveUserParentheses: true,
+                          ...formulaOptionFields,
                         },
                       }),
                 }
@@ -1377,6 +1424,19 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
     state,
     templatePreviewProjects.length,
   ]);
+  const previewFormulaOptions = useMemo(
+    () => ({
+      ...(onErrorOption !== "error" ? { onError: onErrorOption } : {}),
+      ...(onlyFromStartMonthOption && targetField?.scope === "monthly"
+        ? { onlyFromStartMonth: true }
+        : {}),
+      ...(blankWhenInputsEmptyOption && targetField?.scope === "monthly"
+        ? { blankWhenInputsEmpty: true }
+        : {}),
+    }),
+    [onErrorOption, onlyFromStartMonthOption, blankWhenInputsEmptyOption, targetField?.scope],
+  );
+  const previewAstDiagnostic = useMemo(() => diagnoseFormulaAst(previewAst), [previewAst]);
   const backendPreview = useBackendPreview(
     previewAst,
     projectId
@@ -1391,6 +1451,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
           },
         ]
       : [],
+    previewFormulaOptions,
   );
   const preview = backendPreview.results[0] ?? null;
 
@@ -1613,13 +1674,6 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
           {message.text}
         </Alert>
       )}
-      {editorMode === "project" && sameItemProjects.length > 1 && (
-        <Alert severity="warning">
-          {translateUi(
-            `Có ${sameItemProjects.length} dự án cùng hạng mục “${selectedProject?.improvementItem ?? ""}”. Hãy đối chiếu tên, bộ phận và sản phẩm khi cấu hình công thức; mỗi dự án có dữ liệu và công thức riêng.`,
-          )}
-        </Alert>
-      )}
       <Card variant="outlined">
         <CardContent>
           <Box
@@ -1650,24 +1704,87 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
               <Autocomplete
                 options={projects}
                 value={selectedProject ?? null}
-                getOptionLabel={projectOptionLabel}
+                getOptionLabel={(project) => project.name}
                 isOptionEqualToValue={(option, value) => option.id === value.id}
                 filterOptions={(options, params) => {
-                  const query = params.inputValue.trim().toLowerCase();
-                  return query
-                    ? options.filter((project) =>
-                        projectOptionLabel(project).toLowerCase().includes(query),
-                      )
-                    : options;
+                  const query = normalizeSearchText(params.inputValue);
+                  if (!query) return options;
+                  return options.filter((project) => {
+                    const tplLabel = projectTemplateForProject(state, project.id)?.label ?? "";
+                    const haystack = normalizeSearchText(
+                      [
+                        project.name,
+                        project.department,
+                        project.targetName,
+                        project.targetCode,
+                        project.improvementItem,
+                        project.owner,
+                        tplLabel,
+                        projectOptionLabel(project),
+                      ]
+                        .filter(Boolean)
+                        .join(" "),
+                    );
+                    return haystack.includes(query);
+                  });
                 }}
                 onChange={(_, project) => {
                   if (project) selectProject(project.id);
+                }}
+                renderOption={(props, project) => {
+                  const tpl = projectTemplateForProject(state, project.id);
+                  const subtitle = [
+                    project.department,
+                    project.targetName,
+                    project.targetCode,
+                    project.owner,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <li {...props} key={project.id}>
+                      <Stack
+                        direction="row"
+                        spacing={1}
+                        sx={{
+                          width: "100%",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          minWidth: 0,
+                          py: 0.25,
+                        }}
+                      >
+                        <Box sx={{ minWidth: 0 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700, lineHeight: 1.35 }}>
+                            {project.name}
+                          </Typography>
+                          {subtitle && (
+                            <Typography
+                              variant="caption"
+                              color="text.secondary"
+                              sx={{ display: "block", lineHeight: 1.35 }}
+                            >
+                              {subtitle}
+                            </Typography>
+                          )}
+                        </Box>
+                        {tpl && (
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            label={tpl.label}
+                            sx={{ height: 20, fontSize: 11, flexShrink: 0 }}
+                          />
+                        )}
+                      </Stack>
+                    </li>
+                  );
                 }}
                 renderInput={(params) => (
                   <TextField
                     {...params}
                     label={translateUi("Dự án đang cấu hình")}
-                    placeholder={translateUi("Nhập mã hoặc hạng mục để tìm")}
+                    placeholder={translateUi("Tìm theo tên dự án, bộ phận, sản phẩm hoặc mã…")}
                   />
                 )}
               />
@@ -1687,25 +1804,73 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
               }}
               renderOption={(props, field) => {
                 const displayField = forProject(field);
+                const fieldStatus = (() => {
+                  if (editorMode === "template") {
+                    const hasTpl = Boolean(
+                      selectedTemplate?.formulas?.some((item) => item.fieldId === field.id),
+                    );
+                    return hasTpl
+                      ? { label: translateUi("Có công thức"), color: "success" as const }
+                      : { label: translateUi("Nhập tay"), color: "default" as const };
+                  }
+                  const hasOverride =
+                    field.scope === "project"
+                      ? state.projectFormulaOverrides.some(
+                          (item) => item.projectId === projectId && item.fieldId === field.id,
+                        )
+                      : state.formulaOverrides.some(
+                          (item) =>
+                            item.year === state.selectedYear &&
+                            item.fieldId === field.id &&
+                            (!item.projectId || item.projectId === projectId),
+                        );
+                  if (hasOverride) return { label: translateUi("Riêng"), color: "primary" as const };
+                  const hasBase =
+                    field.scope === "project"
+                      ? Boolean(baseFormulaForProject(state, projectId, field, defaultMonthlyColumnId(state)))
+                      : state.monthlyColumns.some((col) =>
+                          Boolean(baseFormulaForProject(state, projectId, field, col.id)),
+                        );
+                  if (hasBase)
+                    return {
+                      label: selectedTemplate
+                        ? translateUi("Theo mẫu")
+                        : translateUi("Có công thức"),
+                      color: "success" as const,
+                    };
+                  return { label: translateUi("Nhập tay"), color: "default" as const };
+                })();
                 const secondary = [
                   displayField.label !== field.label ? translateUi(`Trường chung: ${field.label}`) : undefined,
                   fieldScopeLabel(field.scope),
                   displayField.suffix,
-                  inputModeLabel(field.inputMode),
                   advanced ? field.id : undefined,
                 ]
                   .filter(Boolean)
                   .join(" · ");
                 return (
                   <li {...props} key={field.id}>
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                        {displayField.label}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        {secondary}
-                      </Typography>
-                    </Box>
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      sx={{ width: "100%", alignItems: "center", justifyContent: "space-between", minWidth: 0 }}
+                    >
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                          {displayField.label}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {secondary}
+                        </Typography>
+                      </Box>
+                      <Chip
+                        size="small"
+                        variant={fieldStatus.color === "default" ? "outlined" : "filled"}
+                        color={fieldStatus.color}
+                        label={fieldStatus.label}
+                        sx={{ height: 20, fontSize: 11, flexShrink: 0 }}
+                      />
+                    </Stack>
                   </li>
                 );
               }}
@@ -1736,6 +1901,76 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
           {editorMode === "template" && !targetFields.length && (
             <Alert severity="info" sx={{ mt: 1.5 }}>{translateUi("Mẫu này chưa có trường dữ liệu. Hãy thêm trường vào mẫu trong Cấu hình dữ liệu trước khi tạo công thức.")}</Alert>
           )}
+          {targetFields.length > 0 && (() => {
+            const formulaFieldChips = targetFields
+              .map((field) => {
+                const displayField = forProject(field);
+                if (editorMode === "template") {
+                  const hasTpl = Boolean(
+                    selectedTemplate?.formulas?.some((item) => item.fieldId === field.id),
+                  );
+                  return hasTpl
+                    ? { field, label: displayField.label, badge: translateUi("Mẫu"), isOverride: false }
+                    : null;
+                }
+                const hasOverride =
+                  field.scope === "project"
+                    ? state.projectFormulaOverrides.some(
+                        (item) => item.projectId === projectId && item.fieldId === field.id,
+                      )
+                    : state.formulaOverrides.some(
+                        (item) =>
+                          item.year === state.selectedYear &&
+                          item.fieldId === field.id &&
+                          (!item.projectId || item.projectId === projectId),
+                      );
+                if (hasOverride)
+                  return { field, label: displayField.label, badge: translateUi("Riêng"), isOverride: true };
+                const hasBase =
+                  field.scope === "project"
+                    ? Boolean(baseFormulaForProject(state, projectId, field, defaultMonthlyColumnId(state)))
+                    : state.monthlyColumns.some((col) =>
+                        Boolean(baseFormulaForProject(state, projectId, field, col.id)),
+                      );
+                return hasBase
+                  ? {
+                      field,
+                      label: displayField.label,
+                      badge: selectedTemplate ? translateUi("Mẫu") : translateUi("CT"),
+                      isOverride: false,
+                    }
+                  : null;
+              })
+              .filter(Boolean) as Array<{
+                field: (typeof targetFields)[number];
+                label: string;
+                badge: string;
+                isOverride: boolean;
+              }>;
+            if (!formulaFieldChips.length) return null;
+            return (
+              <Stack
+                direction="row"
+                sx={{ mt: 1.5, gap: 0.75, flexWrap: "wrap", alignItems: "center" }}
+              >
+                <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                  {translateUi("Đang có công thức:")}
+                </Typography>
+                {formulaFieldChips.map(({ field, label, badge, isOverride }) => (
+                  <Chip
+                    key={field.id}
+                    size="small"
+                    clickable
+                    color={target === field.id ? "primary" : isOverride ? "secondary" : "default"}
+                    variant={target === field.id ? "filled" : "outlined"}
+                    label={`${label} · ${badge}`}
+                    onClick={() => selectTarget(field.id)}
+                    sx={{ height: 24, fontSize: 12 }}
+                  />
+                ))}
+              </Stack>
+            );
+          })()}
         </CardContent>
       </Card>
 
@@ -2600,15 +2835,25 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
                               mt: 0.75,
                               gap: 0.75,
                               alignItems: { sm: "center" },
+                              justifyContent: "space-between",
                               flexWrap: "wrap",
                             }}
                           >
                             {(targetField?.scope === "monthly" || showMonthlySources) && (
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                onClick={() => setShowReferenceDetails(true)}
-                              >{translateUi("Thay đổi")}</Button>
+                              <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
+                                <Typography variant="caption" color="text.secondary">
+                                  {translateUi("Đang chèn:")}{" "}
+                                  <Box component="span" sx={{ color: "text.primary", fontWeight: 650 }}>
+                                    {resolvedReferenceColumnLabel} · {periodLabel(referencePeriod())}
+                                  </Box>
+                                </Typography>
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  onClick={() => setShowReferenceDetails(true)}
+                                  sx={{ py: 0.25, px: 1, minHeight: 26, fontSize: 12 }}
+                                >{translateUi("Thay đổi")}</Button>
+                              </Stack>
                             )}
                             {targetField?.scope === "project" && (
                               <Button
@@ -2749,6 +2994,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
                               title: translateUi("Điều kiện"),
                               codes: new Set([
                                 "IF",
+                                "IFBLANK",
                                 "IFERROR",
                                 "AND",
                                 "OR",
@@ -2921,6 +3167,11 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
                     {parenthesisAnalysis.unexpectedClosingIndexes.length > 0 && (
                       <Alert severity="error" sx={{ mt: 1 }}>{translateUi("Dấu ) tại vị trí")} {parenthesisAnalysis.unexpectedClosingIndexes[0] + 1} {translateUi("không có dấu ( tương ứng. Dấu lỗi đã được đánh dấu trong công thức.")}</Alert>
                     )}
+                    {!parenthesisAnalysis.unexpectedClosingIndexes.length && previewAstDiagnostic && (
+                      <Alert severity="error" sx={{ mt: 1 }}>
+                        {previewAstDiagnostic}
+                      </Alert>
+                    )}
                     {backendPreview.error && (
                       <Alert severity="warning">{backendPreview.error}</Alert>
                     )}
@@ -2940,6 +3191,7 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
                           ast: previewAst,
                           columnId: resultColumn,
                           months: formulaScope === "override" ? overrideMonths : allPeriodMonths,
+                          formulaOptions: previewFormulaOptions,
                         }) ||
                         undefined
                       }
@@ -2956,53 +3208,108 @@ function ReadyFormulaConfigPage({ quickEditor }: { quickEditor?: FormulaQuickEdi
                         bgcolor: "background.paper",
                       }}
                     >
-                      <Stack
-                        direction={{ xs: "column", md: "row" }}
-                        sx={{
-                          gap: 1.25,
-                          justifyContent: "space-between",
-                          alignItems: { md: "center" },
-                        }}
-                      >
-                        <Box sx={{ minWidth: 0 }}>
-                          {editorMode === "template" && (
-                            <>
-                              <Typography variant="caption" color="text.secondary">{translateUi("SẼ LƯU CHO")}</Typography>
-                              <Stack direction="row" sx={{ gap: 0.5, flexWrap: "wrap", mt: 0.35 }}>
-                                {saveContextLabels.map((label) => (
-                                  <Chip key={label} size="small" variant="outlined" label={label} />
-                                ))}
-                              </Stack>
-                            </>
-                          )}
-                          {!canSave && saveDisabledReason && (
+                      <Stack spacing={1}>
+                        <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+                          <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: "nowrap" }}>
+                            {translateUi("Khi lỗi (vd chia cho 0):")}
+                          </Typography>
+                          <TextField
+                            select
+                            size="small"
+                            disabled={!canEditScope}
+                            value={onErrorOption}
+                            onChange={(event) => {
+                              setOnErrorOption(event.target.value as "error" | "null" | "zero");
+                              setEditorOptionsDirty(true);
+                            }}
+                            sx={{ minWidth: 145, "& .MuiInputBase-input": { py: 0.45, fontSize: 12.5 } }}
+                          >
+                            <MenuItem value="null" sx={{ fontSize: 12.5 }}>{translateUi("Để trống (—)")}</MenuItem>
+                            <MenuItem value="zero" sx={{ fontSize: 12.5 }}>{translateUi("Trả về 0")}</MenuItem>
+                            <MenuItem value="error" sx={{ fontSize: 12.5 }}>{translateUi("Báo lỗi")}</MenuItem>
+                          </TextField>
+                        </Stack>
+                        {targetField?.scope === "monthly" && (
+                          <Stack direction="row" sx={{ gap: 2, flexWrap: "wrap", alignItems: "center" }}>
+                            <FormControlLabel
+                              sx={{ m: 0 }}
+                              control={
+                                <Checkbox
+                                  size="small"
+                                  sx={{ p: 0.4, mr: 0.25 }}
+                                  disabled={!canEditScope}
+                                  checked={onlyFromStartMonthOption}
+                                  onChange={(event) => {
+                                    setOnlyFromStartMonthOption(event.target.checked);
+                                    setEditorOptionsDirty(true);
+                                  }}
+                                />
+                              }
+                              label={
+                                <Typography variant="caption">
+                                  {translateUi("Chỉ tính từ tháng bắt đầu của dự án")}
+                                </Typography>
+                              }
+                            />
+                            <FormControlLabel
+                              sx={{ m: 0 }}
+                              control={
+                                <Checkbox
+                                  size="small"
+                                  sx={{ p: 0.4, mr: 0.25 }}
+                                  disabled={!canEditScope}
+                                  checked={blankWhenInputsEmptyOption}
+                                  onChange={(event) => {
+                                    setBlankWhenInputsEmptyOption(event.target.checked);
+                                    setEditorOptionsDirty(true);
+                                  }}
+                                />
+                              }
+                              label={
+                                <Typography variant="caption">
+                                  {translateUi("Để trống nếu tháng chưa nhập dữ liệu")}
+                                </Typography>
+                              }
+                            />
+                          </Stack>
+                        )}
+                        <Stack
+                          direction={{ xs: "column", md: "row" }}
+                          sx={{
+                            gap: 1,
+                            justifyContent: "flex-end",
+                            alignItems: { md: "center" },
+                          }}
+                        >
+                          {!canSave && saveDisabledReason && hasUnsavedEditorChanges && (
                             <Typography
                               variant="caption"
                               color="warning.main"
-                              sx={{ display: "block", mt: 0.5 }}
-                            >{translateUi("Chưa thể lưu:")} {saveDisabledReason}
+                              sx={{ mr: "auto" }}
+                            >
+                              {saveDisabledReason}
                             </Typography>
                           )}
-                        </Box>
-                        <Tooltip title={!canSave ? saveDisabledReason : ""} arrow>
-                          <span>
-                            <Button
-                              variant="contained"
-                              startIcon={<SaveRounded />}
-                              disabled={!canSave || saving}
-                              onClick={save}
-                              sx={{ whiteSpace: "nowrap" }}
-                            >
-                              {saving
-                                ? translateUi("Đang lưu…")
-                                : editorMode === "template"
-                                  ? translateUi("Lưu công thức mẫu")
-                                  : editingOverrideId
-                                    ? translateUi("Cập nhật ghi đè")
-                                    : translateUi("Lưu công thức")}
-                            </Button>
-                          </span>
-                        </Tooltip>
+                          <Tooltip title={!canSave ? saveDisabledReason : ""} arrow>
+                            <span>
+                              <Button
+                                variant="contained"
+                                startIcon={<SaveRounded />}
+                                disabled={!canSave || saving}
+                                onClick={save}
+                                sx={{ whiteSpace: "nowrap" }}
+                              >
+                                {saving
+                                  ? translateUi("Đang lưu…")
+                                  : editorMode === "template"
+                                    ? translateUi("Lưu công thức mẫu")
+                                    : editingOverrideId
+                                      ? translateUi("Cập nhật ghi đè")
+                                      : translateUi("Lưu công thức")}
+                              </Button>
+                            </span>
+                          </Tooltip>
+                        </Stack>
                       </Stack>
                     </Paper>
                     {advanced && (
@@ -3088,7 +3395,12 @@ function PreviewPanel({
   setMonth: (value: number) => void;
   advanced: boolean;
   preview: CalculationResult | null;
-  monthlyPreview?: { ast: FormulaAst | null; columnId: string; months: number[] };
+  monthlyPreview?: {
+    ast: FormulaAst | null;
+    columnId: string;
+    months: number[];
+    formulaOptions?: Record<string, unknown>;
+  };
   showMonthContext: boolean;
   templateMode: boolean;
   previewProjects: ReturnType<typeof projectsForYear>;
@@ -3161,6 +3473,15 @@ function PreviewPanel({
                 preview?.state === "Error" ? "error" : rawState === "Value" ? "success" : "warning"
               }
             />
+            {templateMode &&
+              (() => {
+                const activePreviewProject = previewProjects.find((item) => item.id === projectId);
+                return activePreviewProject ? (
+                  <Typography variant="caption" color="text.secondary" noWrap>
+                    {translateUi("Xem thử theo:")} {activePreviewProject.name}
+                  </Typography>
+                ) : null;
+              })()}
           </Stack>
           <Stack direction="row" sx={{ gap: 0.75, alignItems: "center", flexShrink: 0 }}>
             {showMonthContext && (
@@ -3186,7 +3507,7 @@ function PreviewPanel({
 
       <Dialog open={showDetails} onClose={() => setShowDetails(false)} fullWidth maxWidth="md">
         <DialogTitle sx={{ pr: 7 }}>
-          <Typography variant="h6">{translateUi("Chi tiết kết quả xem thử")}</Typography>
+          <Typography variant="h6" component="div">{translateUi("Chi tiết kết quả xem thử")}</Typography>
           <Typography variant="body2" color="text.secondary">{translateUi("Kiểm tra dữ liệu đầu vào và ngữ cảnh được dùng trong phép tính.")}</Typography>
           <IconButton
             aria-label={translateUi("Đóng chi tiết kết quả")}
@@ -3249,6 +3570,7 @@ function PreviewPanel({
               month={month}
               field={targetField}
               onMonth={setMonth}
+              formulaOptions={monthlyPreview.formulaOptions}
             />
           )}
 

@@ -143,10 +143,16 @@ public sealed class KkvDbContext(DbContextOptions<KkvDbContext> options) : DbCon
         summaryFormula.Property(x => x.Formula).HasConversion(requiredJson);
         summaryFormula.Property(x => x.TargetKind).HasMaxLength(20);
         summaryFormula.Property(x => x.SummaryId).HasMaxLength(100);
-        summaryFormula.HasIndex(x => new { x.TargetKind, x.SummaryId, x.MetricId, x.ColumnId }).IsUnique();
+        summaryFormula.Property(x => x.ProjectId).HasMaxLength(100);
+        summaryFormula.HasIndex(x => new { x.TargetKind, x.SummaryId, x.MetricId, x.ColumnId, x.ProjectId }).IsUnique().HasFilter(null);
         summaryFormula.HasOne<SummaryMetric>().WithMany().HasForeignKey(x => x.MetricId).OnDelete(DeleteBehavior.NoAction);
         summaryFormula.HasOne<MonthlyColumn>().WithMany().HasForeignKey(x => x.ColumnId).OnDelete(DeleteBehavior.NoAction);
-        summaryFormula.ToTable("SummaryFormulas", table => table.HasCheckConstraint("CK_SummaryFormula_Target", "[TargetKind] IN ('row','column')"));
+        summaryFormula.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.NoAction);
+        summaryFormula.ToTable("SummaryFormulas", table =>
+        {
+            table.HasCheckConstraint("CK_SummaryFormula_Target", "[TargetKind] IN ('row','column')");
+            table.HasCheckConstraint("CK_SummaryFormula_ProjectScope", "[ProjectId] IS NULL OR [TargetKind] = 'column'");
+        });
         // SummaryId chọn một trong hai bảng theo TargetKind; kiểm tra trong transaction ở store.
         modelBuilder.Entity<SummaryColumn>().Property(x => x.Role).HasMaxLength(20);
         modelBuilder.Entity<SummaryColumn>().HasIndex(x => x.Role).IsUnique().HasFilter("[Role] IS NOT NULL");

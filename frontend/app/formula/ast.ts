@@ -31,6 +31,11 @@ export type FormulaAst =
       projectScope?: ProjectScope;
     }
   | {
+      kind: "projectColumnReference";
+      projectColumnId: string;
+      projectScope?: ProjectScope;
+    }
+  | {
       kind: "summaryReference";
       summaryKind: SummaryReferenceKind;
       summaryId: string;
@@ -60,6 +65,11 @@ export const metricRef = (
   period?: PeriodSelector,
   projectScope?: ProjectScope,
 ): FormulaAst => ({ kind: "metricReference", metricId, columnId, period, projectScope });
+
+export const projectColRef = (
+  projectColumnId: string,
+  projectScope?: ProjectScope,
+): FormulaAst => ({ kind: "projectColumnReference", projectColumnId, projectScope });
 
 export const summaryRef = (
   summaryKind: SummaryReferenceKind,

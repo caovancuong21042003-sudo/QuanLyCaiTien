@@ -63,6 +63,7 @@ export function ProjectDocumentButton({
       <IconButton
         size="small"
         aria-label={title}
+        sx={count === 0 ? { color: "text.disabled", opacity: 0.48, "&:hover": { opacity: 1, color: "primary.main" } } : { color: "primary.main" }}
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation();

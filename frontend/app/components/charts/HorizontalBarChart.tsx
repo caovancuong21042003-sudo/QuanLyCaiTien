@@ -24,19 +24,36 @@ interface HoverValue {
   color: string;
 }
 
+function normalizeZero(value: number) {
+  return Object.is(value, -0) || Math.abs(value) < 1e-12 ? 0 : value;
+}
+
 function fullNumber(value: number, prefix?: string, suffix?: string) {
-  const formatted = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 4 }).format(value);
+  const safe = normalizeZero(value);
+  const formatted = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 }).format(safe);
   const prefixed = prefix ? `${prefix}${formatted}` : formatted;
   return suffix ? `${prefixed}${suffix === "%" ? "" : " "}${suffix}` : prefixed;
 }
 
 function shortNumber(value: number) {
-  const absolute = Math.abs(value);
+  const safe = normalizeZero(value);
+  const absolute = Math.abs(safe);
   if (absolute >= 1_000_000)
-    return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(value / 1_000_000)}tr`;
+    return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(safe / 1_000_000)}tr`;
   if (absolute >= 1_000)
-    return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(value / 1_000)}k`;
-  return new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(value);
+    return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(safe / 1_000)}k`;
+  return new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 }).format(safe);
+}
+
+function niceStep(rawStep: number) {
+  if (!Number.isFinite(rawStep) || rawStep <= 0) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const fraction = rawStep / magnitude;
+  if (fraction <= 1) return magnitude;
+  if (fraction <= 2) return 2 * magnitude;
+  if (fraction <= 2.5) return 2.5 * magnitude;
+  if (fraction <= 5) return 5 * magnitude;
+  return 10 * magnitude;
 }
 
 function chartDomain(data: ChartDataSet, stacked: boolean) {
@@ -45,7 +62,7 @@ function chartDomain(data: ChartDataSet, stacked: boolean) {
     ? data.categories.flatMap((_, index) => {
         const items = columnSeries
           .map((series) => series.values[index])
-          .filter((value) => value != null);
+          .filter((value): value is number => value != null && Number.isFinite(value));
         return [
           items.reduce((sum, value) => sum + Math.min(0, value), 0),
           items.reduce((sum, value) => sum + Math.max(0, value), 0),
@@ -53,13 +70,25 @@ function chartDomain(data: ChartDataSet, stacked: boolean) {
       })
     : columnSeries
         .flatMap((series) => series.values)
-        .filter((value): value is number => value != null);
-  if (!values.length) return { min: 0, max: 1 };
-  const min = Math.min(0, ...values);
-  const max = Math.max(0, ...values);
-  if (min === max) return { min: min - 1, max: max + 1 };
-  const padding = (max - min) * 0.08;
-  return { min: min - padding, max: max + padding };
+        .filter((value): value is number => value != null && Number.isFinite(value));
+  if (!values.length) return { min: 0, max: 1, ticks: [0, 0.5, 1] };
+  const minimum = Math.min(0, ...values);
+  const maximum = Math.max(0, ...values);
+  if (minimum === maximum) {
+    const min = minimum < 0 ? minimum - 1 : 0;
+    const max = maximum > 0 ? maximum + 1 : 1;
+    return { min, max, ticks: [min, (min + max) / 2, max] };
+  }
+  const step = niceStep((maximum - minimum) / 4);
+  const niceMin = minimum < 0 ? Math.floor(minimum / step) * step : 0;
+  const niceMax = maximum > 0 ? Math.ceil(maximum / step) * step : 0;
+  const min = niceMin === niceMax ? niceMin - step : niceMin;
+  const max = niceMin === niceMax ? niceMax + step : niceMax;
+  const count = Math.max(2, Math.round((max - min) / step));
+  const ticks = Array.from({ length: count + 1 }, (_, index) =>
+    normalizeZero(min + index * step),
+  );
+  return { min, max, ticks };
 }
 
 export function HorizontalBarChart({
@@ -85,7 +114,6 @@ export function HorizontalBarChart({
   const xPosition = (value: number) =>
     margin.left + ((value - domain.min) / (domain.max - domain.min)) * plotWidth;
   const zeroX = xPosition(0);
-  const ticks = Array.from({ length: 6 }, (_, index) => index / 5);
   const hasValues = columnSeries.some((series) => series.values.some((value) => value != null));
 
   const showHover = (
@@ -151,18 +179,18 @@ export function HorizontalBarChart({
             </filter>
           </defs>
 
-          {ticks.map((ratio) => {
-            const x = margin.left + ratio * plotWidth;
-            const value = domain.min + ratio * (domain.max - domain.min);
+          {domain.ticks.map((value) => {
+            const x = xPosition(value);
             return (
-              <g key={ratio}>
+              <g key={value}>
                 <line
                   x1={x}
                   x2={x}
                   y1={margin.top}
                   y2={margin.top + plotHeight}
-                  stroke="#DCE5E7"
-                  strokeDasharray="4 4"
+                  stroke={value === 0 ? "#9EB0B5" : "#DCE5E7"}
+                  strokeDasharray={value === 0 ? undefined : "4 4"}
+                  strokeWidth={value === 0 ? "1.25" : "1"}
                 />
                 <text x={x} y={height - 22} textAnchor="middle" fontSize="12" fill="#617379">
                   {shortNumber(value)}
@@ -276,7 +304,9 @@ export function HorizontalBarChart({
               textAnchor="middle"
               fontSize="16"
               fill="#617379"
-            >{translateUi("Chưa có dữ liệu phù hợp với cấu hình")}</text>
+            >
+              {translateUi("Chưa có dữ liệu phù hợp với cấu hình")}
+            </text>
           )}
         </svg>
 

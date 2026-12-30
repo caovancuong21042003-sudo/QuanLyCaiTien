@@ -19,6 +19,12 @@ export interface FormulaDefinition {
   internalExpression: string;
   /** Chỉ bật cho công thức đã được người dùng lưu từ editor có bảo toàn cách đặt ngoặc. */
   preserveUserParentheses?: boolean;
+  /** Xử lý lỗi công thức (vd chia cho 0): "error" = báo lỗi, "null" = để trống, "zero" = trả về 0. */
+  onError?: "error" | "null" | "zero";
+  /** Chỉ tính từ tháng bắt đầu (startMonth) của dự án trở đi; các tháng trước để trống. */
+  onlyFromStartMonth?: boolean;
+  /** Nếu toàn bộ ô tháng đầu vào của kỳ này đều chưa nhập (null) thì trả về trống (—). */
+  blankWhenInputsEmpty?: boolean;
 }
 
 export interface ProjectFieldDefinition {
@@ -278,6 +284,8 @@ export interface SummaryColumnDefinition {
   id: string;
   /** Vai trò nghiệp vụ ổn định; chỉ một cột được dùng làm kết quả năm trên trang dự án. */
   role?: "annual";
+  /** True = cột đơn (gộp tiêu đề 2 tầng, không chia cột con Kế hoạch/Thực tế). */
+  singleColumn?: boolean;
   code: string;
   label: string;
   months: number[];
@@ -304,6 +312,8 @@ export interface SummaryFormulaDefinition {
   summaryId: string;
   metricId: string;
   columnId: string;
+  /** Bỏ trống = công thức chung cho mọi dự án; có giá trị = ghi đè riêng cho dự án (chỉ dùng cho targetKind = "column"). */
+  projectId?: string;
   formula: FormulaDefinition;
 }
 

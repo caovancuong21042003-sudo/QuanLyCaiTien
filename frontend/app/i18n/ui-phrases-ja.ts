@@ -1079,6 +1079,11 @@ export const uiPhrasesJa: Record<string, string> = {
   "Lăn chuột để phóng to · Kéo để di chuyển · Nhấp đúp để zoom":
     "ホイールで拡大縮小・ドラッグで移動・ダブルクリックでズーム",
   "Đang tải danh sách tài liệu…": "添付資料を読み込み中…",
+  "Chỉnh tiền tố / hậu tố": "接頭辞・接尾辞を編集",
+  "Ẩn chỉnh tiền tố / hậu tố": "接頭辞・接尾辞を隠す",
+  "Đang chèn:": "挿入設定:",
+  "Tìm theo tên dự án, bộ phận, sản phẩm hoặc mã…": "プロジェクト名・部署・対象製品・コードで検索…",
+  "Tài liệu đính kèm": "添付資料",
   "Dự án này chưa có tài liệu đính kèm.": "このプロジェクトには添付資料がまだありません。",
   "Mở dự án để tải tài liệu": "プロジェクトを開いて資料を追加",
   "Tài liệu chung": "プロジェクト共通資料",
@@ -1098,6 +1103,90 @@ export const uiPhrasesJa: Record<string, string> = {
   "Không hiện ở chân bảng": "フッターに表示しない",
   "12 tháng": "12ヶ月",
   "Chưa chọn vị trí hiển thị": "表示位置未選択",
+  "Sửa thông tin": "基本情報を編集",
+  "Sửa dữ liệu 12 tháng": "12ヶ月データを編集",
+  "Kế hoạch năm": "年間計画",
+  "Thực tế năm": "年間実績",
+  "Tỷ lệ đạt kế hoạch": "計画達成率",
+  "Xem & quản lý tài liệu": "資料を表示・管理",
+  "Sửa mô tả": "説明を編集",
+  "Chưa có mô tả chi tiết cho dự án này.": "このプロジェクトの詳細説明はまだありません。",
+  "Quản lý tài liệu": "資料を管理",
+  "Riêng": "個別",
+  "Quay lại công thức chung": "共通数式に戻す",
+  "Quay lại công thức chung?": "共通数式に戻しますか？",
+  "Sửa công thức riêng của dự án": "プロジェクト個別数式を編集",
+  "Cấu hình công thức riêng cho dự án này": "このプロジェクト専用の集計数式を設定",
+  "Sửa công thức tổng hợp riêng của dự án": "プロジェクト個別集計数式を編集",
+  "Tạo công thức tổng hợp riêng cho dự án": "プロジェクト個別集計数式を作成",
+  "Đã xóa công thức riêng và quay lại công thức chung.": "個別数式を削除し、共通数式に戻しました。",
+  "Ô này đang dùng công thức riêng cho dự án, ghi đè công thức chung.":
+    "このセルは共通数式を上書きするプロジェクト個別数式を使用しています。",
+  "Đang nạp sẵn công thức chung làm mẫu. Lưu lại sẽ tạo công thức riêng chỉ áp dụng cho dự án này.":
+    "共通数式をベースとして読み込みました。保存すると、このプロジェクト専用の個別数式が作成されます。",
+  "Chưa có công thức chung. Lưu lại sẽ tạo công thức riêng chỉ áp dụng cho dự án này.":
+    "共通数式はまだ未設定です。保存すると、このプロジェクト専用の個別数式が作成されます。",
+  "Bạn sắp xóa công thức riêng của dự án tại:": "次のプロジェクト個別数式を削除します：",
+  "Sau khi xóa, ô này của dự án sẽ tự động tính lại theo công thức chung của hệ thống.":
+    "削除すると、このセルは自動的にシステムの共通数式で再計算されます。",
+  "Trường thông tin & chỉ tiêu riêng của dự án": "このプロジェクト固有の指標・項目",
+  "Dữ liệu 12 tháng của dự án": "このプロジェクトの12ヶ月データ",
+  "Chỉ tiêu tổng hợp chung": "共通集計指標",
+  "Chèn cặp ngoặc ( ) hoặc bọc vùng đang chọn": "括弧ペア ( ) を挿入、または選択範囲を囲む",
+  "Cột đơn": "単一列",
+  "Giá trị (Cột đơn)": "値（単一列）",
+  "Cột đơn (không chia Kế hoạch / Thực tế)": "単一列（計画／実績に分割しない）",
+  "Hiển thị 1 cột duy nhất (gộp 2 tầng tiêu đề), phù hợp cho Chênh lệch năm (TH − KH), % Đạt kế hoạch…":
+    "2段ヘッダーを結合した単一列として表示します。年間差異（実績−計画）や計画達成率（%）に適しています。",
+  "Công thức riêng theo dự án…": "プロジェクト別数式…",
+  "Quản lý công thức riêng theo dự án": "プロジェクト別数式の管理",
+  "Chưa có dự án nào dùng công thức riêng cho ô này.": "このセルに個別数式を設定しているプロジェクトはありません。",
+  "Thêm công thức riêng cho dự án": "プロジェクト別数式を追加",
+  "Chọn dự án": "プロジェクトを選択",
+  "Cột thông tin dự án chung": "共通プロジェクト情報列",
+  "Lịch làm việc": "稼働カレンダー",
+  "Chèn kết quả đã tính của một dòng hoặc cột tổng hợp khác (hỗ trợ cả chỉ tiêu khác).":
+    "他の集計行・集計列の計算結果を挿入します（別指標も参照可能）。",
+  "Mẫu nhanh:": "クイック数式:",
+  "Tổng các tháng": "月次合計",
+  "Trung bình": "平均",
+  "Chênh lệch (TH − KH)": "差異（実績−計画）",
+  "% Đạt KH (chống chia 0)": "達成率%（0除算防止）",
+  "Tổng các dự án": "全案件合計",
+  "Trung bình các dự án": "全案件平均",
+  "Lũy kế theo tháng": "月次累計",
+  "Cột:": "列:",
+  "Tháng:": "月:",
+  "Từ đầu năm": "年初来",
+  "Dự án xem thử": "プレビュー対象プロジェクト",
+  "Đang có công thức:": "数式設定済み:",
+  "Có công thức": "数式あり",
+  "Mẫu": "テンプレート",
+  "CT": "数式",
+  "Lũy kế từ đầu năm": "年初来累計",
+  "Tự bọc SUM(…)": "SUM(…)で囲む",
+  "Biểu thức đang trả về nhiều giá trị theo tháng/dự án. Cần bọc trong hàm tổng hợp như SUM, AVERAGE…":
+    "式が複数月または複数案件の系列を返しています。SUM や AVERAGE などの集計関数で囲んでください。",
+  "Khi lỗi (vd chia cho 0):": "エラー時（0除算等）:",
+  "Báo lỗi": "エラー表示",
+  "Để trống (—)": "空欄（—）にする",
+  "Trả về 0": "0を返す",
+  "Chỉ tính từ tháng bắt đầu của dự án": "プロジェクト開始月以降のみ計算",
+  "Để trống nếu tháng chưa nhập dữ liệu": "当月入力が空の場合は空欄にする",
+  "Dùng giá trị thay thế khi ô đang trống": "空欄のときに代替値を使用",
+  "Làm tròn theo số chữ số như Excel (mặc định 0 chữ số nếu bỏ qua)":
+    "Excel形式で四捨五入（桁数省略時は整数）",
+  "Làm tròn ra xa 0 (mặc định 0 chữ số nếu bỏ qua)": "0から離れる方向へ切り上げ（桁数省略時は整数）",
+  "Làm tròn về 0 (mặc định 0 chữ số nếu bỏ qua)": "0に近づく方向へ切り捨て（桁数省略時は整数）",
+  "Chọn giá trị theo điều kiện (bỏ nhánh sai sẽ để trống)":
+    "条件に応じて値を選択（偽の値を省略時は空欄）",
+  "Tổng cả năm:": "年間合計:",
+  "Tối đa": "最大",
+  "ngày": "日",
+  "Kế hoạch": "計画",
+  "Xem thử theo:": "検証対象:",
+  "Đây là các cột thông tin dự án chung hiển thị trên bảng tổng hợp và có thể dùng làm tham chiếu trong công thức tổng hợp. Mỗi dự án tự gán chỉ tiêu của mình vào cột phù hợp.":
+    "集計表に表示される共通プロジェクト情報列です。集計数式からの参照にも利用できます。各プロジェクトの指標を適切な列へ割り当ててください。",
 };
 
 /**
@@ -1198,6 +1287,12 @@ export function translateDynamicUiJa(text: string): string | undefined {
     return `「${m[1]}」を作成しました。プロジェクト画面で値を入力できます。`;
   if ((m = text.match(/^Không thể xóa: có (\d+) dự án đang dùng mẫu này\.$/)))
     return `削除できません：${m[1]}件のプロジェクトがこのテンプレートを使用中です。`;
+  if ((m = text.match(/^Không thể xóa “(.+)” vì đang được biểu đồ dùng: (.+)\. Hãy gỡ khỏi biểu đồ trước\.$/)))
+    return `「${m[1]}」はグラフ（${m[2]}）で使用中のため削除できません。先にグラフから解除してください。`;
+  if ((m = text.match(/^Hàm “(.+)” không được hỗ trợ\.$/)))
+    return `関数「${m[1]}」はサポートされていません。`;
+  if ((m = text.match(/^Hàm (.+) sai số lượng tham số\.$/)))
+    return `関数 ${m[1]} の引数の数が正しくありません。`;
   if ((m = text.match(/^Không thể xóa “(.+)” vì đang được ánh xạ, dùng trong công thức tổng hợp hoặc biểu đồ\. Hãy gỡ liên kết trước\.$/)))
     return `「${m[1]}」は割当・集計数式・グラフで使用中のため削除できません。先に解除してください。`;
   if ((m = text.match(/^Không thể xóa vì cột đang được dùng trong: (.+)\.$/))) {
@@ -1268,6 +1363,12 @@ export function translateDynamicUiJa(text: string): string | undefined {
     return `リクエストに失敗しました（${m[1]}）。`;
   if ((m = text.match(/^Xuất báo cáo thất bại \((\d+)\)\.$/)))
     return `レポート出力に失敗しました（${m[1]}）。`;
+  if ((m = text.match(/^\+(\d+) riêng$/)))
+    return `+${m[1]}件個別`;
+  if ((m = text.match(/^Quản lý (\d+) công thức riêng theo dự án$/)))
+    return `${m[1]}件のプロジェクト別数式を管理`;
+  if ((m = text.match(/^\+(\d+) dự án dùng riêng$/)))
+    return `+${m[1]}件のプロジェクトで個別数式を使用`;
   if ((m = text.match(/^Không thể xử lý tài liệu \((\d+)\)\.$/)))
     return `資料の処理に失敗しました（${m[1]}）。`;
 

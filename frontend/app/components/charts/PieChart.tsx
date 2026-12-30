@@ -43,7 +43,8 @@ const sliceColors = [
 ];
 
 function fullNumber(value: number, prefix?: string, suffix?: string) {
-  const formatted = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 4 }).format(value);
+  const safe = Object.is(value, -0) || Math.abs(value) < 1e-12 ? 0 : value;
+  const formatted = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 }).format(safe);
   const prefixed = prefix ? `${prefix}${formatted}` : formatted;
   return suffix ? `${prefixed}${suffix === "%" ? "" : " "}${suffix}` : prefixed;
 }
@@ -102,7 +103,9 @@ function buildSlices(definition: ChartDefinition, data: ChartDataSet) {
   if (definition.groupRemainder !== false && remainder.length) {
     visible.push({
       key: "remainder",
-      label: translateUi(`Khác (${remainder.length} ${definition.categoryAxis === "month" ? "tháng" : "dự án"})`),
+      label: translateUi(
+        `Khác (${remainder.length} ${definition.categoryAxis === "month" ? "tháng" : "dự án"})`,
+      ),
       value: remainder.reduce((sum, item) => sum + item.value, 0),
     });
   }
@@ -192,7 +195,9 @@ export function PieChart({ definition, data, onCategorySelect }: PieChartProps) 
         {definition.presentation === "donut" && total > 0 && (
           <g>
             <text x={center.x} y={center.y - 8} textAnchor="middle" fontSize="14" fill="#617379">
-              {data.series[0]?.definition.label ? translateUi(`Tổng · ${data.series[0].definition.label}`) : translateUi("Tổng")}
+              {data.series[0]?.definition.label
+                ? translateUi(`Tổng · ${data.series[0].definition.label}`)
+                : translateUi("Tổng")}
             </text>
             <text
               x={center.x}
@@ -228,7 +233,9 @@ export function PieChart({ definition, data, onCategorySelect }: PieChartProps) 
         })}
 
         {!slices.length && (
-          <text x="500" y="215" textAnchor="middle" fontSize="16" fill="#617379">{translateUi("Biểu đồ tròn chỉ hiển thị các giá trị lớn hơn 0")}</text>
+          <text x="500" y="215" textAnchor="middle" fontSize="16" fill="#617379">
+            {translateUi("Biểu đồ tròn chỉ hiển thị các giá trị lớn hơn 0")}
+          </text>
         )}
       </svg>
 
@@ -256,13 +263,17 @@ export function PieChart({ definition, data, onCategorySelect }: PieChartProps) 
             </Typography>
           </Stack>
           <Stack direction="row" sx={{ justifyContent: "space-between", gap: 2, mt: 0.75 }}>
-            <Typography variant="caption" color="text.secondary">{translateUi("Giá trị")}</Typography>
+            <Typography variant="caption" color="text.secondary">
+              {translateUi("Giá trị")}
+            </Typography>
             <Typography variant="body2" sx={{ fontWeight: 800 }}>
               {fullNumber(hover.value, prefix, suffix)}
             </Typography>
           </Stack>
           <Stack direction="row" sx={{ justifyContent: "space-between", gap: 2 }}>
-            <Typography variant="caption" color="text.secondary">{translateUi("Tỷ trọng")}</Typography>
+            <Typography variant="caption" color="text.secondary">
+              {translateUi("Tỷ trọng")}
+            </Typography>
             <Typography variant="body2" sx={{ fontWeight: 800 }}>
               {hover.percent.toLocaleString("vi-VN", { maximumFractionDigits: 2 })}%
             </Typography>

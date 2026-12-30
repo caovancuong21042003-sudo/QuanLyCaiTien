@@ -39,6 +39,8 @@ public sealed class SummaryColumn
     public string Code { get; set; } = "";
     public string Label { get; set; } = "";
     public string? Role { get; set; }
+    /// <summary>True = cột tổng hợp đơn (gộp tiêu đề 2 tầng, không chia cột con Kế hoạch/Thực tế).</summary>
+    public bool SingleColumn { get; set; }
     public List<int> Months { get; set; } = [];
     public List<string> ColumnIds { get; set; } = [];
     public double SortOrder { get; set; }
@@ -61,5 +63,27 @@ public sealed class SummaryFormula
     public string SummaryId { get; set; } = "";
     public string MetricId { get; set; } = "";
     public string ColumnId { get; set; } = "";
+    /// <summary>Null = công thức chung cho mọi dự án; có giá trị = công thức ghi đè riêng cho dự án (chỉ dùng cho TargetKind = "column").</summary>
+    public string? ProjectId { get; set; }
     public JsonElement Formula { get; set; }
+
+    public static SummaryFormula? ResolveColumnFormula(
+        IEnumerable<SummaryFormula> formulas,
+        string summaryId,
+        string metricId,
+        string columnId,
+        string? projectId)
+    {
+        SummaryFormula? fallback = null;
+        foreach (var f in formulas)
+        {
+            if (f.TargetKind != "column" || f.SummaryId != summaryId || f.MetricId != metricId || f.ColumnId != columnId)
+                continue;
+            if (!string.IsNullOrEmpty(projectId) && f.ProjectId == projectId)
+                return f;
+            if (f.ProjectId == null)
+                fallback = f;
+        }
+        return fallback;
+    }
 }
